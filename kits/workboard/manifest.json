@@ -1,0 +1,5 @@
+{
+  "title": "Workboard",
+  "needs": ["network"],
+  "uses": ["boards", "sessions:send", "heads", "haptic"]
+}

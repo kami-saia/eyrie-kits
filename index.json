@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "repo": "https://github.com/kami-saia/eyrie-kits",
+  "rawBase": "https://raw.githubusercontent.com/kami-saia/eyrie-kits/main",
+  "sourceCommit": "00d7b44cedbc5017a084006ad997f89a10dd5b87",
+  "kits": {
+    "chat": {
+      "version": "1.5.215",
+      "title": "Chat",
+      "description": "Default Eyrie chat surface: top bar, floating chat heads, sessions drawer, conversation view.",
+      "entry": "index.js",
+      "bundled": true,
+      "bytes": 310264,
+      "sha256": "ec45584c17beb086db0d62a1180193174a12120dbb062c2fc5ecb9a0c4bbcc8a",
+      "path": "kits/chat",
+      "files": [
+        "avatar.webp",
+        "chatview.js",
+        "head.js",
+        "heads.js",
+        "index.js",
+        "launcher.js",
+        "links.js",
+        "manifest.json",
+        "question.js",
+        "sessions.js",
+        "shake.js",
+        "swipe.js",
+        "topbar.js",
+        "who.js"
+      ]
+    },
+    "files": {
+      "version": "1.0.0",
+      "title": "Files",
+      "description": "Text, markdown, code, and unified diff viewer service and module.",
+      "entry": "index.js",
+      "bundled": false,
+      "bytes": 25911,
+      "sha256": "2f6050ef8ce7c2dca556310d9909f8e27e0f2968446474ce7a3467d8159738ac",
+      "path": "kits/files",
+      "files": [
+        "index.js"
+      ]
+    },
+    "picker": {
+      "version": "1.0.0",
+      "title": "Picker",
+      "description": "Attachment picker bottom sheet service (Camera, Gallery, Files).",
+      "entry": "index.js",
+      "bundled": false,
+      "bytes": 26662,
+      "sha256": "a2f1ea8283473f0df92878e63ff43f1bd51ce5468685fa1a44b70993454143ef",
+      "path": "kits/picker",
+      "files": [
+        "index.js"
+      ]
+    },
+    "settings": {
+      "version": "1.3.12",
+      "title": "Settings",
+      "description": "In-app settings sheet service: connection, theme, permissions, installed modules.",
+      "entry": "index.js",
+      "bundled": false,
+      "bytes": 25407,
+      "sha256": "2de02390240d6045345ee6059c148cdf198bfb445293b5b298326a183a0befe9",
+      "path": "kits/settings",
+      "files": [
+        "index.js"
+      ]
+    },
+    "site": {
+      "version": "1.0.0",
+      "title": "Site",
+      "description": "Static site renderer module for installed content packages.",
+      "entry": "index.js",
+      "bundled": false,
+      "bytes": 11247,
+      "sha256": "1bd61e61ce435893e52b17ffd86758a63169c6b74989d29273d37ed36cfd130e",
+      "path": "kits/site",
+      "files": [
+        "index.js"
+      ]
+    },
+    "theme": {
+      "version": "1.0.0",
+      "title": "Theme",
+      "description": "Live accent and dark-base colour picker service for Eyrie surfaces.",
+      "entry": "index.js",
+      "bundled": false,
+      "bytes": 13036,
+      "sha256": "a9499347a6b328f0a29e5e97369d61641020ed432f07750656cac53d18642a88",
+      "path": "kits/theme",
+      "files": [
+        "index.js"
+      ]
+    },
+    "web": {
+      "version": "1.0.0",
+      "title": "Web",
+      "description": "Sandboxed iframe module for hosted URLs or inline HTML.",
+      "entry": "index.js",
+      "bundled": false,
+      "bytes": 3283,
+      "sha256": "1e8a3d21bed1b8fcc7cc0c2f9bc99bd49a325165d2d60eb4c03f7d83dbfc2e07",
+      "path": "kits/web",
+      "files": [
+        "index.js"
+      ]
+    },
+    "workboard": {
+      "version": "1.0.1",
+      "title": "Workboard",
+      "description": "Framed live board of agent sessions and cards waiting on the user.",
+      "entry": "index.js",
+      "bundled": false,
+      "bytes": 18264,
+      "sha256": "7bbe242f7c19dc154bccc475a9db82bf695bc27f99b17df0d450f0a5558ee902",
+      "path": "kits/workboard",
+      "files": [
+        "index.js",
+        "manifest.json"
+      ]
+    }
+  }
+}
