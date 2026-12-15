@@ -2,7 +2,7 @@
   "schema": 1,
   "repo": "https://github.com/kami-saia/eyrie-kits",
   "rawBase": "https://raw.githubusercontent.com/kami-saia/eyrie-kits/main",
-  "sourceCommit": "00d7b44cedbc5017a084006ad997f89a10dd5b87",
+  "sourceCommit": "e4f3b9dde8660feb7525cfb0e0075dfc701488a8",
   "kits": {
     "chat": {
       "version": "1.5.215",
@@ -10,8 +10,8 @@
       "description": "Default Eyrie chat surface: top bar, floating chat heads, sessions drawer, conversation view.",
       "entry": "index.js",
       "bundled": true,
-      "bytes": 310264,
-      "sha256": "ec45584c17beb086db0d62a1180193174a12120dbb062c2fc5ecb9a0c4bbcc8a",
+      "bytes": 310904,
+      "sha256": "622fba2694087291b0723c875659d2695b2a05b59dc0db8ae1134cbb8ed867d6",
       "path": "kits/chat",
       "files": [
         "avatar.webp",
@@ -114,8 +114,8 @@
       "description": "Framed live board of agent sessions and cards waiting on the user.",
       "entry": "index.js",
       "bundled": false,
-      "bytes": 18264,
-      "sha256": "7bbe242f7c19dc154bccc475a9db82bf695bc27f99b17df0d450f0a5558ee902",
+      "bytes": 19984,
+      "sha256": "868604bd71fabefb17169f8e82b39ba724952854096e2f6df3436076c689706f",
       "path": "kits/workboard",
       "files": [
         "index.js",

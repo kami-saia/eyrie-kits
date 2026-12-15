@@ -91,8 +91,9 @@
   .cv .toast { position:absolute; left:50%; bottom:76px; transform:translateX(-50%); background:var(--card); border:1px solid var(--line); color:var(--muted); font-size:13px; padding:6px 12px; border-radius:14px; z-index:21; pointer-events:none; }
   .cv .play { color:var(--accent); font-size:12px; margin-top:4px; display:inline-block; }
   .cv .bar { display:flex; align-items:flex-end; gap:8px; padding:8px 12px 10px; background:var(--panel); border-top:1px solid var(--line); }
-  .cv textarea { flex:1; resize:none; max-height:min(120px, calc((100vh - var(--ime, 0px)) * .22)); min-height:42px; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:21px; padding:10px 16px; font:inherit; outline:none; }
+  .cv textarea { flex:1; min-width:0; resize:none; max-height:min(120px, calc((100vh - var(--ime, 0px)) * .22)); min-height:42px; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:21px; padding:10px 16px; font:inherit; outline:none; }
   .cv textarea:focus { border-color:var(--focus); }
+  .cv textarea:placeholder-shown { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .cv textarea::placeholder { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .cv .act { width:42px; height:42px; border-radius:50%; display:flex; align-items:center; justify-content:center; background:var(--accent); color:var(--on-accent); flex:none; }
   .cv .act svg { width:22px; height:22px; }
@@ -1148,7 +1149,7 @@
 
     // The gateway is the source of truth. The native cache only lends voice clips (audioUrl)
     // to matching primary rows; offline, the latest page falls back to the cached one.
-    fetchRows(cursor) {
+    fetchRows(cursor, hops) {
       const args = { sessionKey: this.key, limit: this.opts.limit || 60 };
       if (cursor) args.cursor = cursor;
       return (this.opts.fetch ? this.opts.fetch(cursor) : E.rpc("history", args)).then((d) => {
@@ -1160,7 +1161,14 @@
         }
         // Accepted input still waiting for a turn; only the latest page carries it.
         const pending = cursor ? [] : ((d && d.pending) || []);
-        return { rows, pending, older: (d && d.olderCursor) || null };
+        const older = (d && d.olderCursor) || null;
+        // Under textOnly, a long tool burst at the tail can shrink the latest raw page to 0 rows.
+        // Walk back up to 6 pages so an active run never hides its own triggering turn.
+        const left = hops == null ? (cursor ? 0 : 6) : hops;
+        if (rows.length === 0 && older && left > 0) {
+          return this.fetchRows(older, left - 1).then((n) => ({ rows: n.rows, pending, older: n.older, offline: n.offline }));
+        }
+        return { rows, pending, older };
       }, (e) => {
         const c = cursor ? null : this.cachedPage();
         if (c) return { rows: c.rows, pending: c.pending, older: null, offline: true };
@@ -1316,7 +1324,7 @@
           const tail = have.slice(off);
           const queued = Array.from(this.list.querySelectorAll(".row.queued")).map((r) => r._text);
           const sameQueue = queued.length === pending.length && pending.every((p, i) => String(p.content || "") === queued[i]);
-          if (sameQueue && want.length === tail.length && want.every((w, i) => w === tail[i])) {
+          if (sameQueue && (want.length > 0 || have.length === 0) && want.length === tail.length && want.every((w, i) => w === tail[i])) {
             vis.forEach((r, i) => { const row = live[off + i]; if (r.id) row._id = r.id; if (r.timestamp) row._ts = r.timestamp; });
             this.dropCarried();
             // A cache paint has no cursor yet: take the latest page's and page back if short.

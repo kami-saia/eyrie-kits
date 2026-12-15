@@ -78,7 +78,7 @@
   function img(key, fallback) {
     const i = info(key);
     if (i && i.img) return url(i.img);
-    const a = mainAgent(key), own = a && agent(a === defAgent ? null : a);
+    const a = mainAgent(key), own = a && (agent(a) || (a === defAgent ? agent(null) : null));
     return (own && own.img) || fallback || null;
   }
 

@@ -42,6 +42,9 @@
     .t { flex:1; min-width:0; font-weight:550; overflow-wrap:anywhere; }
     .who { flex:none; font-size:11px; padding:2px 7px; border-radius:9px; border:1px solid var(--line); color:var(--muted); white-space:nowrap; }
     .p { margin-top:4px; font-size:13px; color:var(--muted); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; overflow-wrap:anywhere; }
+    .p.full { display:block; -webkit-line-clamp:unset; white-space:pre-line; color:var(--text); opacity:.86; }
+    .acts { display:flex; gap:8px; flex-wrap:wrap; margin-top:6px; }
+    .acts .rb { margin-top:0; }
     .age { font-size:11px; color:var(--muted); margin-top:4px; }
     .run { color:var(--accent); }
     .quiet details summary { list-style:none; color:var(--muted); font-size:13px; min-height:36px; display:flex; align-items:center; cursor:pointer; }
@@ -96,8 +99,11 @@
       this.$ = { root: root.querySelector(".root"), h1: root.querySelector("h1"), sub: root.querySelector(".sub"), body: root.querySelector(".body") };
       root.querySelector(".rf").addEventListener("click", () => { this.eyrie.haptic("tap"); this.load(); });
       this.drafts = {};
+      this.expanded = new Set();
       this.$.body.addEventListener("input", (e) => { const t = e.target.closest("textarea[data-card]"); if (t) this.drafts[t.dataset.card] = t.value; });
       this.$.body.addEventListener("click", (e) => {
+        const ex = e.target.closest("[data-expand]");
+        if (ex) { e.stopPropagation(); this.eyrie.haptic("tap"); const id = ex.dataset.expand; if (this.expanded.has(id)) this.expanded.delete(id); else this.expanded.add(id); this.render(); return; }
         const rb = e.target.closest("[data-act]");
         if (rb) { e.stopPropagation(); this.eyrie.haptic("tap"); this.replyAct(rb.dataset.act, rb.dataset.card); return; }
         if (e.target.closest(".rf2")) return;
@@ -143,21 +149,27 @@
     }
     cardHtml(c, need) {
       const s = cardSession(c, this.names());
-      const note = String(c.notes || "").split("\n").slice(s.legacyKey ? 1 : 0).filter((l) => !/^src:/.test(l.trim())).join(" ").trim();
+      const noteLines = String(c.notes || "").split("\n").slice(s.legacyKey ? 1 : 0).filter((l) => !/^src:/.test(l.trim())).map((l) => l.trim()).filter(Boolean);
+      const noteFull = noteLines.join("\n");
+      const noteShort = noteLines.join(" ");
+      const longNote = noteLines.length > 1 || noteShort.length > 100;
+      const isOpen = this.expanded && this.expanded.has(c.id);
       const src = s.src ? ` data-src="${esc(s.src.id || "")}" data-ts="${s.src.ts || ""}"` : "";
       const id = esc(c.id);
       let reply = "";
+      const moreBtn = longNote ? `<button class="rb" data-expand="${id}">${isOpen ? "Less" : "Details"}</button>` : "";
       if (s.key && this.replying === c.id) {
         const st = this.replyState || {};
-        reply = `<div class="rf2"><textarea data-card="${id}" placeholder="Reply to ${esc(s.name || "session")}…"${st.busy ? " disabled" : ""}>${esc(this.drafts[c.id] || "")}</textarea>
+        reply = `${moreBtn ? `<div class="acts">${moreBtn}</div>` : ""}<div class="rf2"><textarea data-card="${id}" placeholder="Reply to ${esc(s.name || "session")}…"${st.busy ? " disabled" : ""}>${esc(this.drafts[c.id] || "")}</textarea>
           <div class="act"><span class="st${st.err ? " err" : ""}">${esc(st.err || (st.busy ? "Sending…" : ""))}</span>
           <button data-act="cancel" data-card="${id}">Cancel</button><button class="go" data-act="send" data-card="${id}"${st.busy ? " disabled" : ""}>Send</button></div></div>`;
-      } else if (s.key) {
-        reply = `<button class="rb" data-act="open" data-card="${id}">${this.sent && this.sent[c.id] ? "Sent · reply again" : "Reply"}</button>`;
+      } else if (s.key || moreBtn) {
+        const rBtn = s.key ? `<button class="rb" data-act="open" data-card="${id}">${this.sent && this.sent[c.id] ? "Sent · reply again" : "Reply"}</button>` : "";
+        reply = `<div class="acts">${moreBtn}${rBtn}</div>`;
       }
       return `<div class="card${need ? " need" : ""}${s.key ? " tap" : ""}" ${s.key ? `data-key="${esc(s.key)}" data-title="${esc(s.name || "")}"${src}` : ""}>
         <div class="row"><div class="t">${esc(c.title)}</div>${s.name ? `<span class="who">${esc(s.name)}</span>` : ""}</div>
-        ${note ? `<div class="p">${esc(note)}</div>` : ""}<div class="age">${esc(ago(c.updatedAt))}</div>${reply}</div>`;
+        ${noteShort ? `<div class="p${isOpen ? " full" : ""}"${longNote ? ` data-expand="${id}"` : ""}>${esc(isOpen ? noteFull : noteShort)}</div>` : ""}<div class="age">${esc(ago(c.updatedAt))}</div>${reply}</div>`;
     }
     replyAct(act, id) {
       const c = (this.cards || []).find((x) => x.id === id);
@@ -211,15 +223,19 @@
         const cards = this.cards || [];
         // Needs you = only cards carrying needsLabel. Blocked-for-other-reasons, on-hold,
         // parked and backlog are Parked (collapsed).
-        const live = cards.filter((c) => c.status !== "done" && c.status !== "archived");
+        const PRIO = { urgent: 0, high: 1, normal: 2, low: 3 };
+        const byRank = (a, b) => ((PRIO[a.priority] ?? 2) - (PRIO[b.priority] ?? 2)) || ((b.updatedAt || 0) - (a.updatedAt || 0));
+        const scoped = this.p.filterLabel ? cards.filter((c) => (c.labels || []).includes(this.p.filterLabel)) : cards;
+        const live = scoped.filter((c) => c.status !== "done" && c.status !== "archived").sort(byRank);
         const need = live.filter((c) => (c.labels || []).includes(this.p.needsLabel || "needs-user"));
         const parked = live.filter((c) => !need.includes(c) && (c.status === "blocked" || c.status === "backlog"));
         const open = live.filter((c) => !need.includes(c) && !parked.includes(c));
-        out.push(`<section class="sec"><h2><span class="dot" style="background:${COLORS.yellow}"></span>Needs you <span class="n">${need.length}</span></h2>${
-          need.length ? `<div class="grid">${need.map((c) => this.cardHtml(c, true)).join("")}</div>` : `<div class="empty">Nothing waiting on you.</div>`}</section>`);
-        if (open.length) out.push(`<section class="sec"><h2><span class="dot"></span>Open <span class="n">${open.length}</span></h2><div class="grid">${open.map((c) => this.cardHtml(c)).join("")}</div></section>`);
+        const secNeed = `<section class="sec"><h2><span class="dot" style="background:${COLORS.yellow}"></span>${esc(this.p.needsTitle || "Needs you")} <span class="n">${need.length}</span></h2>${
+          need.length ? `<div class="grid">${need.map((c) => this.cardHtml(c, true)).join("")}</div>` : `<div class="empty">Nothing waiting on you.</div>`}</section>`;
+        const secOpen = open.length ? `<section class="sec"><h2><span class="dot" style="background:${COLORS.blue}"></span>${esc(this.p.openTitle || "Open")} <span class="n">${open.length}</span></h2><div class="grid">${open.map((c) => this.cardHtml(c)).join("")}</div></section>` : "";
+        if (this.p.openFirst) { if (secOpen) out.push(secOpen); out.push(secNeed); } else { out.push(secNeed); if (secOpen) out.push(secOpen); }
         if (parked.length) out.push(`<section class="sec quiet"><details><summary><h2><span class="dot" style="background:var(--muted)"></span>Parked <span class="n">${parked.length}</span></h2></summary><div class="grid">${parked.map((c) => this.cardHtml(c)).join("")}</div></details></section>`);
-        const b = this.board;
+        const b = this.p.hideSessions ? null : this.board;
         if (b) {
           const sessions = (b.sessions || []).filter((s) => !isHelper(s.key)).sort((x, y) => (y.lastActivityAt || 0) - (x.lastActivityAt || 0));
           for (const col of b.columns || []) {
