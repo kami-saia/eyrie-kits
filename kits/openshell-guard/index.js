@@ -20,7 +20,7 @@
     "  padding:12px 14px 0 calc(14px + var(--lip-side, 0px)); gap:10px;",
     "  color:var(--text, #eef2f8); background:var(--bg, #0b0e14);",
     "  font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; overflow:hidden; }",
-    ".top { flex:none; display:grid; grid-template-columns:minmax(0,1fr) 64px minmax(0,1fr); align-items:center; gap:6px; min-height:42px; }",
+    ".top { flex:none; display:grid; grid-template-columns:minmax(0,1fr) 72px minmax(0,1fr); align-items:center; gap:6px; min-height:58px; }",
     ".root.short .top { grid-template-columns:minmax(0,1fr) auto; } .root.short .top .gap { display:none; }",
     ".root.wide .top { grid-template-columns:minmax(0,1fr) 64px minmax(0,1fr); }",
     ".brand { display:flex; align-items:center; gap:8px; min-width:0; }",
@@ -46,7 +46,7 @@
     ".toast { flex:none; padding:9px 12px; border-radius:12px; font-size:12.5px; display:flex; align-items:center; justify-content:space-between; gap:8px; border:1px solid var(--line, rgba(255,255,255,.12)); background:var(--panel, #131823); }",
     ".toast.ok { border-color:rgba(52,211,153,.4); background:rgba(16,185,129,.1); color:#a7f3d0; }",
     ".toast.err { border-color:rgba(248,113,113,.45); background:rgba(239,68,68,.12); color:#fecaca; }",
-    ".body { flex:1; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px; padding-bottom:18px; }",
+    ".body { flex:1; min-height:0; overflow:auto; display:block; padding:2px 0 24px; }",
     ".cols { display:grid; gap:12px; grid-template-columns:1fr; }",
     ".root.wide .cols, .root.short .cols { grid-template-columns:minmax(0,1.2fr) minmax(0,.9fr); align-items:start; }",
     ".col { display:flex; flex-direction:column; gap:10px; min-width:0; }",
@@ -482,10 +482,10 @@
 
       this.$.beacon.className =
         "beacon" + (!this.streamOnline || !st.connected ? " offline" : (pendingCount || 0) > 0 || st.partial ? " pending" : "");
-      this.$.title.textContent = st.demoMode ? "OpenShell Guard · Preview" : "OpenShell Guard";
+      this.$.title.textContent = "OpenShell";
       this.$.meta.textContent =
         (st.sandbox || "sandbox") +
-        (!this.streamOnline ? " · disconnected (stale)" : !st.connected ? " · unreachable" : st.partial ? " · partial data" : " · verified");
+        (st.demoMode ? " · preview" : !this.streamOnline ? " · stale" : !st.connected ? " · offline" : st.partial ? " · partial" : " · live");
       this.$.verPill.textContent = st.policy && st.policy.version ? "v" + st.policy.version : "v—";
       this.$.verPill.className = "pill " + (!this.streamOnline || !st.connected ? "danger" : (pendingCount || 0) > 0 || st.partial ? "warn" : healthy ? "ok" : "danger");
 
