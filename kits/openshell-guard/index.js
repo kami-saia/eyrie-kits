@@ -520,7 +520,7 @@
                     leaseBadge +
                     (isProv
                       ? '<span class="pill ok">KEY-MANAGED</span>'
-                      : '<button class="btn danger sm" data-op="revoke" data-rule="' + esc(r.name) + '" type="button"' + disabledAttr + ">Revoke</button>') +
+                      : '<button class="btn danger sm" data-op="revoke" data-rule="' + esc(r.name) + '" type="button"' + disabledAttr + ">Revoke</button>") +
                   "</div>" +
                 "</div>" +
                 '<details class="tech">' +
