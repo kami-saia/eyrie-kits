@@ -1,27 +1,21 @@
 /*
- * OpenShell Guard (openshell-guard module): agency-first Access Inbox for NVIDIA OpenShell.
+ * OpenShell Guard (openshell-guard module): agency-first Access Control kit for NVIDIA OpenShell.
  *
- * Shows native pending OpenShell network proposals (with verbatim prover findings & exact scope),
- * recent read-only denial observations, effective policy rules with 1-tap revocation, and
- * supervisor-isolated credential providers with 1-tap sandbox detach.
- *
- * Transport:
- * - Desktop Canvas (desktop/index.html): mounts this exact module over the authenticated loopback
- *   bridge (bridge/openshell-guard-bridge.mjs).
- * - Eyrie Android frontend: receives verified state snapshots via module.send (onMessage) and
- *   emits operator intents via this.emit("openshell.action", payload). Requires a paired host-side
- *   operator handler outside the sandbox to forward actions to the local bridge.
+ * Translates native NVIDIA OpenShell policy proposals, OCSF network denials, effective rules,
+ * and supervisor-isolated credential providers into plain-English human decisions — while keeping
+ * every verbatim OpenShell proof field (chunk UUID, candidate hash, prover output, L4/L7 scope)
+ * one tap away under "OpenShell proof".
  */
 (function () {
   const E = window.eyrie;
   const CSS = [
-    ":host { display:block; height:100%; container-type:size; --nv:#76b900; --nv-hi:#92e000; --nv-ink:#070c00; --nv-bg:#070907; --nv-panel:#101410; --nv-sunk:#0a0d0a; --nv-line:rgba(118,185,0,.2); --nv-subtle:rgba(255,255,255,.08); --nv-text:#f1f5ee; --nv-muted:#8fa089; }",
+    ":host { display:block; height:100%; container-type:size; --nv:#76b900; --nv-hi:#92e000; --nv-ink:#070c00; --nv-bg:#070907; --nv-panel:#101410; --nv-sunk:#0a0d0a; --nv-line:rgba(118,185,0,.22); --nv-subtle:rgba(255,255,255,.08); --nv-text:#f1f5ee; --nv-muted:#94a68e; }",
     ".root { display:flex; flex-direction:column; height:100%; box-sizing:border-box;",
     "  padding:12px 14px 0 calc(14px + var(--lip-side, 0px)); gap:10px;",
     "  color:var(--nv-text); background:",
     "    radial-gradient(120% 42% at 50% 0%, rgba(118,185,0,.14) 0%, rgba(118,185,0,0) 68%),",
-    "    linear-gradient(rgba(118,185,0,.035) 1px, transparent 1px),",
-    "    linear-gradient(90deg, rgba(118,185,0,.035) 1px, transparent 1px),",
+    "    linear-gradient(rgba(118,185,0,.032) 1px, transparent 1px),",
+    "    linear-gradient(90deg, rgba(118,185,0,.032) 1px, transparent 1px),",
     "    var(--nv-bg);",
     "  background-size:100% 100%, 24px 24px, 24px 24px, 100% 100%;",
     "  font:14px/1.45 system-ui, -apple-system, Segoe UI, sans-serif; overflow:hidden; }",
@@ -29,79 +23,166 @@
     ".root.short .top { grid-template-columns:minmax(0,1fr) auto; } .root.short .top .gap { display:none; }",
     ".root.wide .top { grid-template-columns:minmax(0,1fr) 64px minmax(0,1fr); }",
     ".brand { display:flex; align-items:center; gap:9px; min-width:0; }",
-    ".nv-mark { width:26px; height:26px; border-radius:7px; flex:none; display:grid; place-items:center; background:linear-gradient(145deg, rgba(118,185,0,.24), rgba(118,185,0,.06)); border:1px solid rgba(118,185,0,.55); box-shadow:0 0 14px rgba(118,185,0,.22); position:relative; }",
+    ".nv-mark { width:26px; height:26px; border-radius:7px; flex:none; display:grid; place-items:center; background:linear-gradient(145deg, rgba(118,185,0,.24), rgba(118,185,0,.06)); border:1px solid rgba(118,185,0,.55); box-shadow:0 0 14px rgba(118,185,0,.22); }",
     ".beacon { width:8px; height:8px; border-radius:2px; transform:rotate(45deg); background:var(--nv-hi); box-shadow:0 0 10px rgba(146,224,0,.8); }",
     ".beacon.pending { background:var(--nv-hi); box-shadow:0 0 12px rgba(146,224,0,.9); animation:pulse 1.5s ease-in-out infinite; }",
     ".beacon.offline { background:var(--danger, #ef4444); box-shadow:0 0 10px rgba(239,68,68,.7); }",
     "@keyframes pulse { 0%,100% { transform:rotate(45deg) scale(1); opacity:1; } 50% { transform:rotate(45deg) scale(1.28); opacity:.68; } }",
     ".titles { min-width:0; }",
-    "h1 { margin:0; font-size:15.5px; font-weight:800; letter-spacing:.02em; text-transform:uppercase; color:var(--nv-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }",
+    "h1 { margin:0; font-size:15px; font-weight:800; letter-spacing:.03em; text-transform:uppercase; color:var(--nv-text); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }",
     ".meta { font-size:11px; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; color:var(--nv-muted); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }",
     ".top-r { display:flex; justify-content:flex-end; align-items:center; gap:6px; min-width:0; }",
-    ".pill { font-size:10.5px; font-weight:700; letter-spacing:.04em; padding:3px 8px; border-radius:6px; border:1px solid var(--nv-subtle); background:var(--nv-panel); color:var(--nv-muted); white-space:nowrap; font-family:ui-monospace, monospace; }",
-    ".pill.warn { color:var(--nv-hi); border-color:rgba(118,185,0,.5); background:rgba(118,185,0,.14); }",
-    ".pill.ok { color:#a3e635; border-color:rgba(118,185,0,.48); background:rgba(118,185,0,.13); }",
-    ".pill.danger { color:#f87171; border-color:rgba(248,113,113,.42); background:rgba(239,68,68,.13); }",
+    ".pill { font-size:10.5px; font-weight:700; letter-spacing:.03em; padding:3px 8px; border-radius:6px; border:1px solid var(--nv-subtle); background:var(--nv-panel); color:var(--nv-muted); white-space:nowrap; }",
+    ".pill.warn { color:#fde047; border-color:rgba(250,204,21,.45); background:rgba(234,179,8,.14); }",
+    ".pill.ok { color:#a3e635; border-color:rgba(118,185,0,.5); background:rgba(118,185,0,.14); }",
+    ".pill.danger { color:#fca5a5; border-color:rgba(248,113,113,.45); background:rgba(239,68,68,.15); }",
     ".icon-btn { flex:none; min-height:34px; min-width:36px; padding:0 11px; border-radius:8px; border:1px solid rgba(118,185,0,.35); background:rgba(118,185,0,.08); color:var(--nv-text); font:inherit; font-size:12px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; cursor:pointer; }",
     ".icon-btn:active { background:rgba(118,185,0,.22); }",
     ".tabs { flex:none; display:grid; grid-template-columns:repeat(3,1fr); gap:5px; padding:4px; border-radius:10px; background:rgba(16,20,16,.92); border:1px solid var(--nv-subtle); }",
-    ".tab { min-height:36px; border:none; border-radius:7px; background:transparent; color:var(--nv-muted); font:inherit; font-size:12.5px; font-weight:700; letter-spacing:.03em; text-transform:uppercase; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; transition:background .15s ease, color .15s ease; }",
+    ".tab { min-height:36px; border:none; border-radius:7px; background:transparent; color:var(--nv-muted); font:inherit; font-size:12px; font-weight:700; letter-spacing:.02em; text-transform:uppercase; display:flex; align-items:center; justify-content:center; gap:6px; cursor:pointer; }",
     ".tab.on { background:linear-gradient(180deg, rgba(118,185,0,.22), rgba(118,185,0,.1)); color:var(--nv-text); box-shadow:inset 0 0 0 1px rgba(118,185,0,.62), 0 0 14px rgba(118,185,0,.14); }",
     ".cnt { font-size:10.5px; font-weight:800; min-width:18px; height:18px; padding:0 5px; border-radius:5px; display:inline-flex; align-items:center; justify-content:center; background:rgba(255,255,255,.08); color:var(--nv-text); font-family:ui-monospace, monospace; }",
     ".cnt.alert { background:var(--nv); color:var(--nv-ink); box-shadow:0 0 10px rgba(118,185,0,.55); }",
     ".toast { flex:none; padding:9px 12px; border-radius:8px; font-size:12.5px; display:flex; align-items:center; justify-content:space-between; gap:8px; border:1px solid var(--nv-line); background:var(--nv-panel); }",
     ".toast.ok { border-color:rgba(118,185,0,.6); background:rgba(118,185,0,.14); color:#d9f99d; }",
     ".toast.err { border-color:rgba(248,113,113,.45); background:rgba(239,68,68,.12); color:#fecaca; }",
-    ".body { flex:1; min-height:0; overflow:auto; display:block; padding:2px 0 24px; }",
+    ".intro { font-size:12.5px; color:var(--nv-muted); line-height:1.4; padding:0 2px; }",
+    ".body { flex:1; min-height:0; overflow:auto; display:block; padding:2px 0 28px; }",
     ".cols { display:grid; gap:14px; grid-template-columns:1fr; }",
     ".root.wide .cols, .root.short .cols { grid-template-columns:minmax(0,1.2fr) minmax(0,.9fr); align-items:start; }",
     ".col { display:flex; flex-direction:column; gap:10px; min-width:0; }",
-    ".sec-h { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:2px 2px 0; font-size:11px; font-weight:800; letter-spacing:.09em; text-transform:uppercase; color:var(--nv); }",
+    ".sec-h { display:flex; align-items:center; justify-content:space-between; gap:8px; margin:2px 2px 0; font-size:11px; font-weight:800; letter-spacing:.08em; text-transform:uppercase; color:var(--nv); }",
     ".sec-h span:last-child { color:var(--nv-muted); font-family:ui-monospace, monospace; }",
-    ".card { border-radius:12px; border:1px solid var(--nv-subtle); background:linear-gradient(180deg, #141a14 0%, #0e120e 100%); padding:13px 14px; display:flex; flex-direction:column; gap:10px; position:relative; overflow:hidden; }",
-    ".card.pending { border-color:rgba(118,185,0,.55); border-left:3px solid var(--nv); box-shadow:0 8px 26px rgba(0,0,0,.38), inset 0 1px 0 rgba(146,224,0,.16); }",
+    ".card { border-radius:12px; border:1px solid var(--nv-subtle); background:linear-gradient(180deg, #141a14 0%, #0e120e 100%); padding:13px 14px; display:flex; flex-direction:column; gap:9px; }",
+    ".card.risk-high { border-color:rgba(239,68,68,.48); border-left:3px solid #ef4444; background:linear-gradient(180deg, rgba(239,68,68,.08), #0e120e); }",
+    ".card.risk-med { border-color:rgba(250,204,21,.4); border-left:3px solid #eab308; }",
+    ".card.risk-low { border-color:rgba(118,185,0,.52); border-left:3px solid var(--nv); box-shadow:0 8px 24px rgba(0,0,0,.35); }",
     ".card.denied { border-color:rgba(239,68,68,.35); border-left:3px solid #ef4444; background:linear-gradient(180deg, rgba(239,68,68,.08), #0e120e); }",
     ".card.unavail { border-color:rgba(248,113,113,.45); background:rgba(239,68,68,.08); }",
     ".c-head { display:flex; align-items:flex-start; justify-content:space-between; gap:8px; }",
-    ".c-title { font-size:14.5px; font-weight:750; color:var(--nv-text); overflow-wrap:anywhere; font-family:ui-monospace, SFMono-Regular, Menlo, monospace; }",
-    ".c-sub { font-size:11.5px; color:var(--nv-muted); margin-top:2px; overflow-wrap:anywhere; }",
-    ".badges { display:flex; gap:5px; flex-wrap:wrap; justify-content:flex-end; }",
-    ".scope { display:grid; grid-template-columns:76px minmax(0,1fr); gap:6px 10px; padding:10px 11px; border-radius:8px; background:var(--nv-sunk); border:1px solid rgba(118,185,0,.16); font-size:12.5px; }",
-    ".sk { color:var(--nv-muted); font-weight:700; font-size:10.5px; text-transform:uppercase; letter-spacing:.06em; padding-top:1px; }",
-    ".sv { color:var(--nv-text); font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size:12px; overflow-wrap:anywhere; }",
-    ".sv.prover-ok { color:var(--nv-hi); font-weight:600; }",
-    ".sv.prover-warn { color:#fbbf24; }",
-    ".rationale { font-size:13px; color:var(--nv-text); opacity:.92; overflow-wrap:anywhere; }",
-    ".acts { display:flex; gap:8px; flex-wrap:wrap; }",
+    ".c-title { font-size:15.5px; font-weight:750; color:var(--nv-text); overflow-wrap:anywhere; }",
+    ".c-sub { font-size:12.5px; color:var(--nv-muted); margin-top:2px; overflow-wrap:anywhere; }",
+    ".why { font-size:13px; color:var(--nv-text); opacity:.92; line-height:1.42; overflow-wrap:anywhere; }",
+    ".why b { color:#fff; font-weight:650; }",
+    ".kv { display:grid; grid-template-columns:72px minmax(0,1fr); gap:5px 10px; padding:9px 10px; border-radius:8px; background:var(--nv-sunk); border:1px solid rgba(118,185,0,.14); font-size:12.5px; }",
+    ".sk { color:var(--nv-muted); font-weight:700; font-size:10.5px; text-transform:uppercase; letter-spacing:.05em; padding-top:1px; }",
+    ".sv { color:var(--nv-text); font-size:12.5px; overflow-wrap:anywhere; }",
+    ".sv.mono { font-family:ui-monospace, SFMono-Regular, Menlo, monospace; font-size:11.5px; }",
+    ".sv.prover-ok { color:var(--nv-hi); }",
+    ".sv.prover-warn { color:#fde047; }",
+    "details.tech { border-top:1px solid rgba(255,255,255,.06); padding-top:6px; }",
+    "details.tech summary { list-style:none; cursor:pointer; font-size:11.5px; font-weight:650; color:var(--nv-muted); display:flex; align-items:center; justify-content:space-between; padding:2px 0; user-select:none; }",
+    "details.tech summary::-webkit-details-marker { display:none; }",
+    "details.tech[open] summary { color:var(--nv); margin-bottom:6px; }",
+    ".note-sm { font-size:11.5px; color:var(--nv-muted); margin-top:4px; line-height:1.35; }",
+    ".acts { display:flex; gap:8px; flex-wrap:wrap; margin-top:2px; }",
     ".btn { flex:1; min-width:118px; min-height:42px; padding:0 14px; border-radius:8px; border:1px solid var(--nv-subtle); background:#141914; color:var(--nv-text); font:inherit; font-size:13px; font-weight:800; letter-spacing:.03em; text-transform:uppercase; cursor:pointer; }",
-    ".btn.primary { background:linear-gradient(180deg, #86d100 0%, #76b900 100%); color:var(--nv-ink); border-color:#9ae600; box-shadow:0 4px 18px rgba(118,185,0,.35); }",
-    ".btn.primary:active { filter:brightness(1.08); }",
-    ".btn.danger { color:#fca5a5; border-color:rgba(248,113,113,.42); background:rgba(239,68,68,.11); }",
+    ".btn.primary { background:linear-gradient(180deg, #86d100 0%, #76b900 100%); color:var(--nv-ink); border-color:#9ae600; box-shadow:0 4px 18px rgba(118,185,0,.32); }",
+    ".btn.danger { color:#fca5a5; border-color:rgba(248,113,113,.45); background:rgba(239,68,68,.13); }",
     ".btn.sm { flex:none; min-width:0; min-height:36px; padding:0 12px; font-size:12px; }",
     ".btn:disabled { opacity:.48; cursor:not-allowed; }",
     ".rej-box { display:flex; flex-direction:column; gap:7px; padding-top:4px; }",
     ".rej-box input { box-sizing:border-box; width:100%; min-height:40px; padding:8px 11px; border-radius:8px; border:1px solid rgba(118,185,0,.35); background:var(--nv-sunk); color:var(--nv-text); font:inherit; font-size:13px; }",
-    ".empty { padding:26px 16px; text-align:center; color:var(--nv-muted); border-radius:12px; border:1px dashed rgba(118,185,0,.28); font-size:13px; background:rgba(16,20,16,.5); }",
+    ".empty { padding:24px 16px; text-align:center; color:var(--nv-muted); border-radius:12px; border:1px dashed rgba(118,185,0,.28); font-size:13px; background:rgba(16,20,16,.5); }",
     ".empty strong { display:block; color:var(--nv-text); margin-bottom:4px; font-size:14px; }",
     ".hist-row { display:flex; gap:8px; align-items:baseline; font-size:12.5px; padding:7px 10px; border-radius:8px; background:var(--nv-sunk); border:1px solid rgba(255,255,255,.04); }",
     ".hist-ts { flex:none; font-family:ui-monospace, monospace; font-size:11px; color:var(--nv-muted); }",
     ".hist-act { flex:none; font-size:10px; font-weight:800; text-transform:uppercase; padding:2px 6px; border-radius:4px; font-family:ui-monospace, monospace; }",
     ".hist-act.approved { background:rgba(118,185,0,.2); color:var(--nv-hi); }",
     ".hist-act.rejected { background:rgba(239,68,68,.18); color:#f87171; }",
-    ".hist-act.proposed { background:rgba(245,158,11,.18); color:#fbbf24; }",
-    ".hist-det { min-width:0; overflow-wrap:anywhere; color:var(--nv-text); opacity:.9; }",
-    ".vault-note { font-size:12px; color:var(--nv-muted); line-height:1.45; }"
+    ".hist-act.proposed { background:rgba(245,158,11,.18); color:#fde047; }",
+    ".hist-det { min-width:0; overflow-wrap:anywhere; color:var(--nv-text); opacity:.9; }"
   ].join("\n");
 
   const esc = (s) =>
     String(s == null ? "" : s).replace(/[&<>"']/g, (c) => "&#" + c.charCodeAt(0) + ";");
 
+  function baseName(p) {
+    const s = String(p || "").trim();
+    const idx = s.lastIndexOf("/");
+    return idx >= 0 ? s.slice(idx + 1) : s || "process";
+  }
+
+  function parseEndpointHostPort(epStr) {
+    const first = String(epStr || "").split(/\s+/)[0] || "";
+    const idx = first.lastIndexOf(":");
+    if (idx > 0) return { host: first.slice(0, idx), port: first.slice(idx + 1), raw: first };
+    return { host: first || "unknown", port: "", raw: first };
+  }
+
+  function describeDestination(host, port) {
+    const h = String(host || "").toLowerCase();
+    if (h === "169.254.169.254" || h.startsWith("fd00:ec2::254")) {
+      return {
+        level: "high",
+        badge: "CRITICAL · IMDS",
+        badgeCls: "danger",
+        summary: "Cloud VM metadata endpoint (steals cloud identity tokens). Never allow."
+      };
+    }
+    if (h === "168.63.129.16") {
+      return {
+        level: "high",
+        badge: "HIGH RISK · AZURE HOST",
+        badgeCls: "danger",
+        summary: "Internal Azure WireServer platform IP. An agent should never contact this."
+      };
+    }
+    if (/^(10\.|127\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(h)) {
+      return {
+        level: "high",
+        badge: "HIGH RISK · PRIVATE IP",
+        badgeCls: "danger",
+        summary: "Internal network address. Block unless you explicitly run a private service here."
+      };
+    }
+    if (/(webhook\.site|requestbin|pipedream|ngrok|interact\.sh|oast\.)/.test(h)) {
+      return {
+        level: "high",
+        badge: "EXFIL RISK",
+        badgeCls: "danger",
+        summary: "Public webhook capture sink — frequently abused to exfiltrate API keys or files."
+      };
+    }
+    if (/(pastebin\.com|paste\.ee|hastebin|dpaste|transfer\.sh)/.test(h)) {
+      return {
+        level: "high",
+        badge: "SUSPICIOUS HOST",
+        badgeCls: "danger",
+        summary: "Public paste / dropper site — commonly used to fetch untrusted scripts."
+      };
+    }
+    if (/(api\.github\.com|github\.com|registry\.npmjs\.org|pypi\.org|openrouter\.ai|api\.openai\.com|api\.anthropic\.com)/.test(h)) {
+      return {
+        level: "low",
+        badge: "KNOWN API",
+        badgeCls: "ok",
+        summary: "Recognized developer API. Allow only if your current task actually needs it."
+      };
+    }
+    return {
+      level: "med",
+      badge: "NEW HOST",
+      badgeCls: "warn",
+      summary: "Unlisted external destination" + (port ? " on port " + port : "") + ". Allow only if you trust it."
+    };
+  }
+
+  function humanScope(epStr, host, port) {
+    const s = String(epStr || "");
+    const proto = port === "443" ? "HTTPS" : port === "80" ? "unencrypted HTTP" : "TCP port " + (port || "?");
+    if (/L4|no HTTP method\/path filter/i.test(s)) {
+      return "Any " + proto + " request to " + host + " (all paths & methods)";
+    }
+    return s || (proto + " to " + host);
+  }
+
   function denialBadge(status) {
-    if (status === "pending") return { cls: "warn", label: "PROPOSAL IN INBOX" };
-    if (status === "approved") return { cls: "ok", label: "LATER APPROVED" };
-    if (status === "rejected") return { cls: "danger", label: "PREVIOUSLY REJECTED" };
+    if (status === "pending") return { cls: "warn", label: "WAITING IN REQUESTS" };
+    if (status === "approved") return { cls: "ok", label: "LATER ALLOWED" };
+    if (status === "rejected") return { cls: "danger", label: "BLOCKED BY YOU" };
     if (status === "unknown") return { cls: "warn", label: "HISTORY UNAVAILABLE" };
-    return { cls: "danger", label: "UNMATCHED · READ-ONLY" };
+    return { cls: "danger", label: "AUTO-BLOCKED" };
   }
 
   class OpenShellGuard extends E.Module {
@@ -137,9 +218,9 @@
             "</div>" +
           "</div>" +
           '<div class="tabs" role="tablist">' +
-            '<button class="tab on" data-tab="inbox" type="button">Inbox <span class="cnt" id="cInbox">—</span></button>' +
-            '<button class="tab" data-tab="policy" type="button">Policy <span class="cnt" id="cPolicy">—</span></button>' +
-            '<button class="tab" data-tab="vault" type="button">Vault <span class="cnt" id="cVault">—</span></button>' +
+            '<button class="tab on" data-tab="inbox" type="button">Requests <span class="cnt" id="cInbox">—</span></button>' +
+            '<button class="tab" data-tab="policy" type="button">Allowed <span class="cnt" id="cPolicy">—</span></button>' +
+            '<button class="tab" data-tab="vault" type="button">Keys <span class="cnt" id="cVault">—</span></button>' +
           "</div>" +
           '<div id="toastWrap"></div>' +
           '<div class="body" id="body"></div>' +
@@ -196,7 +277,7 @@
           this.rejectOpen = null;
           this.render();
         } else if (op === "confirm-reject") {
-          const reason = (this.rejectReason || "").trim() || "Rejected by operator";
+          const reason = (this.rejectReason || "").trim() || "Blocked by operator";
           this.rejectOpen = null;
           this.dispatchAction({ action: "reject", chunkId: btn.dataset.id, reason });
         } else if (op === "revoke") {
@@ -227,7 +308,7 @@
 
     dispatchAction(payload) {
       this.busy = true;
-      this.toast = { kind: "info", text: "Verifying with OpenShell supervisor…" };
+      this.toast = { kind: "info", text: "Updating OpenShell firewall…" };
       this.render();
       if (typeof this.emit === "function") {
         this.emit("openshell.action", payload);
@@ -247,7 +328,7 @@
         this.busy = false;
         if (msg.state) this.state = msg.state;
         this.toast = msg.ok
-          ? { kind: "ok", text: msg.detail || "Verified by OpenShell" }
+          ? { kind: "ok", text: msg.detail || "Updated in OpenShell" }
           : { kind: "err", text: msg.error || "Action did not apply" };
         this.render();
         return;
@@ -285,82 +366,114 @@
 
       let pendingHtml;
       if (pending === null) {
-        pendingHtml = this.renderUnavailable("Pending proposals unavailable", st.error);
+        pendingHtml = this.renderUnavailable("Pending requests unavailable", st.error);
       } else if (pending.length) {
-        pendingHtml = pending
+        // Sort highest risk first so obvious attacks jump out immediately
+        const rank = { high: 0, med: 1, low: 2 };
+        const sorted = [...pending].sort((a, b) => {
+          const ea = parseEndpointHostPort((a.endpoints || [])[0]);
+          const eb = parseEndpointHostPort((b.endpoints || [])[0]);
+          return rank[describeDestination(ea.host, ea.port).level] - rank[describeDestination(eb.host, eb.port).level];
+        });
+        pendingHtml = sorted
           .map((p) => {
+            const ep = parseEndpointHostPort((p.endpoints || [])[0]);
+            const info = describeDestination(ep.host, ep.port);
+            const app = baseName((p.binaries && p.binaries[0]) || p.binary);
+            const binFull = (p.binaries && p.binaries.length ? p.binaries : [p.binary]).filter(Boolean).join(", ");
             const proverClean = /no new findings/i.test(p.prover || "");
-            const epText = (p.endpoints || []).join("\n") || "(unspecified)";
-            const binText = (p.binaries && p.binaries.length ? p.binaries : [p.binary]).filter(Boolean).join(", ");
             const rejForm =
               this.rejectOpen === p.chunkId
                 ? '<div class="rej-box">' +
-                    '<input data-rej-input="1" type="text" maxlength="200" placeholder="Reason for rejection (sent to agent)…" value="' + esc(this.rejectReason) + '" />' +
+                    '<input data-rej-input="1" type="text" maxlength="200" placeholder="Optional reason (sent back to agent)…" value="' + esc(this.rejectReason) + '" />' +
                     '<div class="acts">' +
                       '<button class="btn sm" data-op="cancel-reject" type="button">Cancel</button>' +
-                      '<button class="btn danger sm" data-op="confirm-reject" data-id="' + esc(p.chunkId) + '" type="button"' + disabledAttr + ">Confirm Reject</button>" +
+                      '<button class="btn danger sm" data-op="confirm-reject" data-id="' + esc(p.chunkId) + '" type="button"' + disabledAttr + ">Confirm Block</button>" +
                     "</div>" +
                   "</div>"
                 : '<div class="acts">' +
-                    '<button class="btn danger" data-op="open-reject" data-id="' + esc(p.chunkId) + '" type="button"' + disabledAttr + ">Reject</button>" +
-                    '<button class="btn primary" data-op="approve" data-id="' + esc(p.chunkId) + '" data-candidate="' + esc(p.candidate || "") + '" type="button"' + (disabledAttr || (!p.candidate ? " disabled" : "")) + ">" + (this.busy ? "Working…" : !p.candidate ? "Missing Candidate" : "Approve Rule") + "</button>" +
+                    '<button class="btn danger" data-op="open-reject" data-id="' + esc(p.chunkId) + '" type="button"' + disabledAttr + ">Block</button>" +
+                    '<button class="btn primary" data-op="approve" data-id="' + esc(p.chunkId) + '" data-candidate="' + esc(p.candidate || "") + '" type="button"' + (disabledAttr || (!p.candidate ? " disabled" : "")) + ">" + (this.busy ? "Working…" : !p.candidate ? "No Candidate" : "Allow") + "</button>" +
                   "</div>";
             return (
-              '<article class="card pending">' +
+              '<article class="card risk-' + info.level + '">' +
                 '<div class="c-head">' +
-                  '<div><div class="c-title">' + esc(p.rule || "Pending Network Rule") + "</div>" +
-                  '<div class="c-sub">Proposal ' + esc((p.chunkId || "").slice(0, 8)) + (p.candidate ? " · candidate " + esc(p.candidate) : "") + "</div></div>" +
-                  '<div class="badges">' +
-                    (p.confidence ? '<span class="pill warn">' + esc(p.confidence) + "</span>" : "") +
-                    '<span class="pill warn">PENDING</span>' +
-                  "</div>" +
+                  '<div><div class="c-title">' + esc(ep.host) + (ep.port && ep.port !== "443" ? ":" + esc(ep.port) : "") + "</div>" +
+                  '<div class="c-sub"><b>' + esc(app) + "</b> tried to connect · currently blocked</div></div>" +
+                  '<span class="pill ' + info.badgeCls + '">' + esc(info.badge) + "</span>" +
                 "</div>" +
-                (p.rationale ? '<div class="rationale">' + esc(p.rationale) + "</div>" : "") +
-                '<div class="scope">' +
-                  '<div class="sk">Binary</div><div class="sv">' + esc(binText || "—") + "</div>" +
-                  '<div class="sk">Scope</div><div class="sv">' + esc(epText) + "</div>" +
-                  '<div class="sk">Prover</div><div class="sv ' + (proverClean ? "prover-ok" : "prover-warn") + '">' + esc(p.prover || "not reported") + "</div>" +
+                '<div class="why">' + esc(info.summary) + "</div>" +
+                '<div class="kv">' +
+                  '<div class="sk">If allowed</div><div class="sv">' + esc(humanScope((p.endpoints || [])[0], ep.host, ep.port)) + "</div>" +
+                  '<div class="sk">Program</div><div class="sv mono">' + esc(binFull || "—") + "</div>" +
                 "</div>" +
                 rejForm +
+                '<details class="tech">' +
+                  "<summary><span>OpenShell proof</span><span>▸</span></summary>" +
+                  '<div class="kv">' +
+                    '<div class="sk">Rule</div><div class="sv mono">' + esc(p.rule || "—") + "</div>" +
+                    '<div class="sk">Proposal</div><div class="sv mono">' + esc((p.chunkId || "").slice(0, 13)) + " · " + esc(p.candidate || "—") + "</div>" +
+                    '<div class="sk">Scope</div><div class="sv mono">' + esc((p.endpoints || []).join("\n") || "—") + "</div>" +
+                    '<div class="sk">Prover</div><div class="sv mono ' + (proverClean ? "prover-ok" : "prover-warn") + '">' + esc(p.prover || "not reported") + "</div>" +
+                  "</div>" +
+                  '<div class="note-sm">Prover checks policy conflicts &amp; syntax — not whether the remote host is trustworthy.</div>' +
+                "</details>" +
               "</article>"
             );
           })
           .join("");
       } else {
-        pendingHtml = '<div class="empty"><strong>No pending access proposals</strong>OpenShell reported zero pending proposals for this sandbox.</div>';
+        pendingHtml = '<div class="empty"><strong>All quiet</strong>Your agent is locked to its allowlist. Any new site it tries to reach will appear here for your call.</div>';
       }
 
+      // Show only denials NOT already sitting as pending requests above (keep the screen super clean!)
+      const visibleDenials = Array.isArray(denials) ? denials.filter((d) => d.proposalStatus !== "pending") : denials;
       let denialHtml;
-      if (denials === null) {
-        denialHtml = this.renderUnavailable("Denial logs unavailable", "Unable to query recent sandbox OCSF denial logs.");
-      } else if (denials.length) {
-        denialHtml = denials
+      if (visibleDenials === null) {
+        denialHtml = this.renderUnavailable("Blocked log unavailable", "Unable to read recent sandbox firewall events.");
+      } else if (visibleDenials.length) {
+        denialHtml = visibleDenials
           .map((d) => {
+            const ep = parseEndpointHostPort(d.destination);
+            const info = describeDestination(ep.host, ep.port);
             const b = denialBadge(d.proposalStatus);
+            const app = baseName(d.binary);
             return (
               '<article class="card denied">' +
                 '<div class="c-head">' +
-                  '<div><div class="c-title">' + esc(d.destination) + "</div>" +
-                  '<div class="c-sub">' + esc(d.classification) + "</div></div>" +
-                  '<div class="badges"><span class="pill ' + b.cls + '">' + esc(b.label) + "</span></div>" +
+                  '<div><div class="c-title">' + esc(ep.host) + (ep.port && ep.port !== "443" ? ":" + esc(ep.port) : "") + "</div>" +
+                  '<div class="c-sub"><b>' + esc(app) + "</b> was stopped at the firewall</div></div>" +
+                  '<span class="pill ' + b.cls + '">' + esc(b.label) + "</span>" +
                 "</div>" +
-                '<div class="scope">' +
-                  '<div class="sk">Binary</div><div class="sv">' + esc(d.binary) + "</div>" +
-                  '<div class="sk">Reason</div><div class="sv">' + esc(d.reason) + "</div>" +
-                  '<div class="sk">Engine</div><div class="sv">' + esc(d.engine) + "</div>" +
-                "</div>" +
+                '<div class="why">' + esc(info.summary) + "</div>" +
+                '<details class="tech">' +
+                  "<summary><span>Technical details</span><span>▸</span></summary>" +
+                  '<div class="kv">' +
+                    '<div class="sk">Binary</div><div class="sv mono">' + esc(d.binary) + "</div>" +
+                    '<div class="sk">Target</div><div class="sv mono">' + esc(d.destination) + "</div>" +
+                    '<div class="sk">Reason</div><div class="sv mono">' + esc(d.reason) + "</div>" +
+                    '<div class="sk">Engine</div><div class="sv mono">' + esc(d.engine) + "</div>" +
+                  "</div>" +
+                "</details>" +
               "</article>"
             );
           })
           .join("");
       } else {
-        denialHtml = '<div class="empty"><strong>No recent denials recorded</strong>Historical OCSF network denials appear here as read-only evidence.</div>';
+        denialHtml = '<div class="empty"><strong>No automatic blocks yet</strong>Connections stopped outright (like cloud metadata probes) show up here.</div>';
       }
 
       return (
         '<div class="cols">' +
-          '<div class="col"><div class="sec-h"><span>Pending Proposals</span><span>' + (pending === null ? "—" : pending.length) + "</span></div>" + pendingHtml + "</div>" +
-          '<div class="col"><div class="sec-h"><span>Recent Denials (Read-Only)</span><span>' + (denials === null ? "—" : denials.length) + "</span></div>" + denialHtml + "</div>" +
+          '<div class="col">' +
+            '<div class="intro">Your agent has no open internet. Every new destination gets stopped here until you decide.</div>' +
+            '<div class="sec-h"><span>Needs Your Call</span><span>' + (pending === null ? "—" : pending.length) + "</span></div>" +
+            pendingHtml +
+          "</div>" +
+          '<div class="col">' +
+            '<div class="sec-h"><span>Stopped Automatically</span><span>' + (visibleDenials === null ? "—" : visibleDenials.length) + "</span></div>" +
+            denialHtml +
+          "</div>" +
         "</div>"
       );
     }
@@ -371,55 +484,54 @@
       const hist = st.history;
       const disabledAttr = this.busy || !this.streamOnline ? " disabled" : "";
 
-      const summaryCard = pol
-        ? '<article class="card">' +
-            '<div class="c-head">' +
-              '<div><div class="c-title">Effective Sandbox Policy</div>' +
-              '<div class="c-sub">Source: ' + esc(pol.source || "sandbox") + "</div></div>" +
-              '<span class="pill ok">' + esc(pol.status || "Effective") + " · v" + esc(pol.version || "—") + "</span>" +
-            "</div>" +
-            '<div class="scope">' +
-              '<div class="sk">Hash</div><div class="sv">' + esc((pol.hash || "—").slice(0, 24)) + "</div>" +
-              '<div class="sk">Revision</div><div class="sv">' + esc(pol.configRev || "—") + "</div>" +
-            "</div>" +
-          "</article>"
-        : this.renderUnavailable("Effective policy metadata unavailable", st.error);
-
       let rulesHtml;
       if (rules === null) {
-        rulesHtml = this.renderUnavailable("Active network rules unavailable", "Unable to inspect full sandbox policy.");
+        rulesHtml = this.renderUnavailable("Allowed sites unavailable", "Unable to inspect active sandbox policy.");
       } else if (rules.length) {
         rulesHtml = rules
           .map((r) => {
-            const eps = (r.endpoints || [])
-              .map((e) => e.host + (e.port ? ":" + e.port : "") + (e.access ? " [" + e.access + "]" : ""))
-              .join(", ");
+            const isProv = String(r.name || "").startsWith("_provider_");
+            const firstEp = (r.endpoints || [])[0] || {};
+            const title = firstEp.host ? firstEp.host + (firstEp.port && firstEp.port !== "443" ? ":" + firstEp.port : "") : r.name;
+            const apps = (r.binaries || []).map(baseName).join(", ");
             return (
-              '<article class="card">' +
+              '<article class="card risk-low">' +
                 '<div class="c-head">' +
-                  '<div><div class="c-title">' + esc(r.name) + "</div>" +
-                  '<div class="c-sub">' + esc(eps || "endpoint rule") + "</div></div>" +
-                  (String(r.name || "").startsWith("_provider_")
-                    ? '<span class="pill ok">PROVIDER RULE</span>'
+                  '<div><div class="c-title">' + esc(title) + "</div>" +
+                  '<div class="c-sub">' + (isProv ? "Allowed automatically for an attached API key" : "Approved by you") + (apps ? " · " + esc(apps) : "") + "</div></div>" +
+                  (isProv
+                    ? '<span class="pill ok">KEY-MANAGED</span>'
                     : '<button class="btn danger sm" data-op="revoke" data-rule="' + esc(r.name) + '" type="button"' + disabledAttr + ">Revoke</button>") +
                 "</div>" +
-                '<div class="scope">' +
-                  '<div class="sk">Binaries</div><div class="sv">' + esc((r.binaries || []).join(", ") || "—") + "</div>" +
-                "</div>" +
+                '<details class="tech">' +
+                  "<summary><span>Rule details</span><span>▸</span></summary>" +
+                  '<div class="kv">' +
+                    '<div class="sk">Rule</div><div class="sv mono">' + esc(r.name) + "</div>" +
+                    '<div class="sk">Binaries</div><div class="sv mono">' + esc((r.binaries || []).join(", ") || "—") + "</div>" +
+                  "</div>" +
+                "</details>" +
               "</article>"
             );
           })
           .join("");
       } else {
-        rulesHtml = '<div class="empty"><strong>Zero active network rules</strong>Verified effective policy contains no network allow rules.</div>';
+        rulesHtml = '<div class="empty"><strong>Nothing allowed yet</strong>Sandbox has zero outbound network rules active.</div>';
       }
+
+      const policyMeta = pol
+        ? '<article class="card">' +
+            '<div class="c-head"><div><div class="c-title">Firewall Policy</div><div class="c-sub">Enforced live by OpenShell supervisor</div></div><span class="pill ok">v' + esc(pol.version || "—") + "</span></div>" +
+            '<details class="tech"><summary><span>Policy hash &amp; revision</span><span>▸</span></summary>' +
+            '<div class="kv"><div class="sk">Hash</div><div class="sv mono">' + esc((pol.hash || "—").slice(0, 24)) + '</div><div class="sk">Revision</div><div class="sv mono">' + esc(pol.configRev || "—") + "</div></div>" +
+            "</details></article>"
+        : this.renderUnavailable("Policy metadata unavailable", st.error);
 
       let histHtml;
       if (hist === null) {
-        histHtml = this.renderUnavailable("Rule history unavailable", "Unable to query openshell rule history.");
+        histHtml = this.renderUnavailable("Decision log unavailable", "Unable to query openshell rule history.");
       } else if (hist.length) {
         histHtml =
-          '<article class="card"><div class="c-title">Decision History</div>' +
+          '<article class="card"><div class="c-title">Recent Decisions</div>' +
           hist
             .map(
               (h) =>
@@ -432,13 +544,13 @@
             .join("") +
           "</article>";
       } else {
-        histHtml = '<div class="empty">No rule decisions recorded yet.</div>';
+        histHtml = '<div class="empty">No decisions recorded yet.</div>';
       }
 
       return (
         '<div class="cols">' +
-          '<div class="col">' + summaryCard + '<div class="sec-h"><span>Active Network Rules</span><span>' + (rules === null ? "—" : rules.length) + "</span></div>" + rulesHtml + "</div>" +
-          '<div class="col"><div class="sec-h"><span>Audit Trail</span><span>' + (hist === null ? "—" : hist.length) + "</span></div>" + histHtml + "</div>" +
+          '<div class="col"><div class="sec-h"><span>Currently Allowed</span><span>' + (rules === null ? "—" : rules.length) + "</span></div>" + rulesHtml + policyMeta + "</div>" +
+          '<div class="col"><div class="sec-h"><span>History</span><span>' + (hist === null ? "—" : hist.length) + "</span></div>" + histHtml + "</div>" +
         "</div>"
       );
     }
@@ -448,29 +560,29 @@
       const disabledAttr = this.busy || !this.streamOnline ? " disabled" : "";
       let cards;
       if (provs === null) {
-        cards = this.renderUnavailable("Provider list unavailable", "Unable to verify attached sandbox providers.");
+        cards = this.renderUnavailable("API keys unavailable", "Unable to verify attached sandbox providers.");
       } else if (provs.length) {
         cards = provs
           .map(
             (p) =>
-              '<article class="card">' +
+              '<article class="card risk-low">' +
                 '<div class="c-head">' +
                   '<div><div class="c-title">' + esc(p.name) + "</div>" +
-                  '<div class="c-sub">Profile: ' + esc(p.type) + " · " + esc(p.credentialKeys) + " brokered secret(s)</div></div>" +
-                  '<span class="pill ok">PLACEHOLDER ONLY</span>' +
+                  '<div class="c-sub">' + esc(p.credentialKeys) + " API key hidden inside OpenShell proxy</div></div>" +
+                  '<span class="pill ok">KEY HIDDEN</span>' +
                 "</div>" +
-                '<div class="vault-note">Real secret stays inside the OpenShell supervisor proxy and is substituted only at profile-authorized hosts. Detaching revokes sandbox access immediately without deleting the upstream API key.</div>' +
+                '<div class="why">Your agent only sees a fake placeholder string — never your real key. OpenShell injects the real key only on authorized API calls. Cutting it off stops this sandbox immediately without deleting your upstream key.</div>' +
                 '<div class="acts">' +
-                  '<button class="btn danger" data-op="detach" data-provider="' + esc(p.name) + '" type="button"' + disabledAttr + ">" + (this.busy ? "Detaching…" : "Detach from Sandbox") + "</button>" +
+                  '<button class="btn danger" data-op="detach" data-provider="' + esc(p.name) + '" type="button"' + disabledAttr + ">" + (this.busy ? "Cutting off…" : "Cut Off Key") + "</button>" +
                 "</div>" +
               "</article>"
           )
           .join("");
       } else {
-        cards = '<div class="empty"><strong>No credential providers attached</strong>Verified sandbox has zero brokered credential providers attached.</div>';
+        cards = '<div class="empty"><strong>No API keys attached</strong>This sandbox has zero brokered credentials.</div>';
       }
 
-      return '<div class="col"><div class="sec-h"><span>Attached Credential Providers</span><span>' + (provs === null ? "—" : provs.length) + "</span></div>" + cards + "</div>";
+      return '<div class="col"><div class="sec-h"><span>Hidden API Keys</span><span>' + (provs === null ? "—" : provs.length) + "</span></div>" + cards + "</div>";
     }
 
     render() {
@@ -478,8 +590,8 @@
       const st = this.state;
       if (!st) {
         this.$.beacon.className = "beacon offline";
-        this.$.meta.textContent = this.streamError || "Waiting for host bridge…";
-        this.$.body.innerHTML = '<div class="empty"><strong>Connecting to OpenShell Guard</strong>Start the host bridge or push live state from your gateway.</div>';
+        this.$.meta.textContent = this.streamError || "Connecting…";
+        this.$.body.innerHTML = '<div class="empty"><strong>Connecting to OpenShell</strong>Waiting for live sandbox status…</div>';
         return;
       }
 
@@ -503,7 +615,7 @@
       this.$.cVault.textContent = provCount === null ? "—" : String(provCount);
 
       if (!this.streamOnline) {
-        this.$.toastWrap.innerHTML = '<div class="toast err"><span>' + esc(this.streamError || "Bridge stream disconnected — state may be stale; reconnecting…") + "</span></div>";
+        this.$.toastWrap.innerHTML = '<div class="toast err"><span>' + esc(this.streamError || "Bridge disconnected — reconnecting…") + "</span></div>";
       } else if (this.toast) {
         this.$.toastWrap.innerHTML = '<div class="toast ' + esc(this.toast.kind) + '"><span>' + esc(this.toast.text) + "</span></div>";
       } else if (st.error) {

@@ -123,13 +123,13 @@
       ]
     },
     "openshell-guard": {
-      "version": "1.0.2",
+      "version": "1.0.3",
       "title": "OpenShell Guard",
       "description": "Agency-first Access Inbox for NVIDIA OpenShell: review native pending proposals, inspect prover findings, revoke rules, and detach brokered providers.",
       "entry": "index.js",
       "bundled": false,
-      "bytes": 30982,
-      "sha256": "968d4c7003ef08b75c721c3d6ec1988b4c87e7a378a62b333f92a90b6117d623",
+      "bytes": 36509,
+      "sha256": "2d27ce685a5c1565c5196c57768c336ee62cad7a484ea0e3ef57acc475a07e37",
       "path": "kits/openshell-guard",
       "files": [
         "index.js",
