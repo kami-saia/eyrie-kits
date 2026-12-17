@@ -1,0 +1,9 @@
+{
+  "title": "OpenShell Guard",
+  "needs": [
+    "network"
+  ],
+  "uses": [
+    "haptic"
+  ]
+}

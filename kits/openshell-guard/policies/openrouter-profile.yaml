@@ -1,0 +1,31 @@
+# OpenShell least-privilege OpenRouter provider profile.
+# Lint & import:
+#   openshell profile lint -f policies/openrouter-profile.yaml
+#   openshell profile import -f policies/openrouter-profile.yaml
+#   openshell provider create --name openrouter-guard --type openrouter-guard --credential OPENROUTER_API_KEY
+
+id: openrouter-guard
+display_name: OpenRouter (Guarded)
+description: Endpoint-bound OpenRouter inference API with supervisor credential brokering
+category: inference
+inference_capable: true
+credentials:
+  - name: api_key
+    description: OpenRouter API key (stored in supervisor; sandbox receives opaque placeholder only)
+    env_vars: [OPENROUTER_API_KEY]
+    required: true
+    auth_style: bearer
+    header_name: authorization
+discovery:
+  credentials: [api_key]
+endpoints:
+  - host: openrouter.ai
+    port: 443
+    protocol: rest
+    access: read-write
+    enforcement: enforce
+binaries:
+  - /usr/bin/node
+  - /usr/local/bin/node
+  - /usr/bin/curl
+  - /usr/bin/python3.*

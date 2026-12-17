@@ -1,0 +1,130 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OpenShell Guard — Access Inbox</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #0b0e14;
+      --panel: #131823;
+      --sunk: #0e131c;
+      --line: rgba(255, 255, 255, 0.1);
+      --text: #eef2f8;
+      --muted: #94a3b8;
+      --accent: #5eead4;
+      --on-accent: #042f2e;
+      --danger: #ef4444;
+      --lip-side: 0px;
+    }
+    html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text); overflow: hidden; }
+    #stage { height: 100%; width: 100%; }
+  </style>
+</head>
+<body>
+  <div id="stage"></div>
+  <script>
+    (function () {
+      const TOKEN = "__OPENSHELL_GUARD_TOKEN__";
+      let modEl = null;
+
+      class EyrieModuleBase extends HTMLElement {
+        constructor() {
+          super();
+          this.props = {};
+          this.eyrie = { haptic: () => {} };
+        }
+        emit(name, payload) {
+          if (name === "openshell.action") sendAction(payload);
+        }
+      }
+
+      window.eyrie = {
+        Module: EyrieModuleBase,
+        define(name, Cls) {
+          const tag = "eyrie-" + name;
+          if (!customElements.get(tag)) customElements.define(tag, Cls);
+          modEl = document.createElement(tag);
+          modEl.style.display = "block";
+          modEl.style.height = "100%";
+          document.getElementById("stage").appendChild(modEl);
+          connectStream();
+        },
+        log() {}
+      };
+
+      function notifyConnection(connected, error) {
+        if (modEl && typeof modEl.onMessage === "function") {
+          modEl.onMessage({ type: "connection", connected, error: error || "" });
+        }
+      }
+
+      async function sendAction(payload) {
+        try {
+          const resp = await fetch("/api/action", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              "X-OpenShell-Guard-Token": TOKEN
+            },
+            body: JSON.stringify(payload)
+          });
+          const data = await resp.json();
+          if (modEl && typeof modEl.onMessage === "function") {
+            modEl.onMessage({ type: "result", ok: Boolean(data.ok), detail: data.detail, error: data.error, state: data.state });
+          }
+        } catch (err) {
+          notifyConnection(false, "Bridge unreachable during action — retrying connection…");
+          if (modEl && typeof modEl.onMessage === "function") {
+            modEl.onMessage({ type: "result", ok: false, error: String(err.message || err) });
+          }
+        }
+      }
+
+      async function connectStream() {
+        try {
+          const r = await fetch("/api/state", { headers: { "X-OpenShell-Guard-Token": TOKEN } });
+          if (r.ok && modEl) modEl.onMessage({ type: "state", state: await r.json() });
+          else notifyConnection(false, "Bridge returned HTTP " + r.status);
+        } catch {
+          notifyConnection(false, "Unable to reach local OpenShell Guard bridge");
+        }
+
+        while (true) {
+          try {
+            const resp = await fetch("/api/events", {
+              headers: { "X-OpenShell-Guard-Token": TOKEN, Accept: "text/event-stream" }
+            });
+            if (!resp.ok || !resp.body) throw new Error("stream HTTP " + resp.status);
+            notifyConnection(true, "");
+            const reader = resp.body.getReader();
+            const decoder = new TextDecoder();
+            let buf = "";
+            while (true) {
+              const { value, done } = await reader.read();
+              if (done) break;
+              buf += decoder.decode(value, { stream: true });
+              const frames = buf.split("\n\n");
+              buf = frames.pop() || "";
+              for (const frame of frames) {
+                const line = frame.split("\n").find((l) => l.startsWith("data: "));
+                if (!line) continue;
+                try {
+                  const state = JSON.parse(line.slice(6));
+                  if (modEl) modEl.onMessage({ type: "state", state });
+                } catch {}
+              }
+            }
+            notifyConnection(false, "Bridge stream closed — state may be stale; reconnecting…");
+          } catch {
+            notifyConnection(false, "Bridge stream disconnected — state may be stale; reconnecting…");
+          }
+          await new Promise((r) => setTimeout(r, 1500));
+        }
+      }
+    })();
+  </script>
+  <script src="/kit/index.js"></script>
+</body>
+</html>
