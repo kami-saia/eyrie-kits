@@ -1,4 +1,7 @@
 import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import test from "node:test";
 import {
   buildInspectionSnapshot,
@@ -286,5 +289,40 @@ test("temporary approval creates a timed lease and auto-revokes cleanly on expir
     assert.equal(afterExp.leases[rule], undefined);
   } finally {
     await srv.close();
+  }
+});
+
+test("persisted leases survive restart and immediately reconcile expired rules on boot", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "osg-lease-"));
+  const leasesFile = join(dir, "leases.json");
+  try {
+    // Write a persisted lease that already expired while the bridge was down
+    writeFileSync(
+      leasesFile,
+      JSON.stringify({ sandbox: "openclaw-crash", leases: { allow_stale_rule: Date.now() - 5000 } })
+    );
+    const srv = await startBridgeServer({ port: 0, demo: true, sandbox: "openclaw-crash", pollMs: 60000, leasesFile });
+    try {
+      await new Promise((r) => setTimeout(r, 120));
+      const diskAfterBoot = JSON.parse(readFileSync(leasesFile, "utf8"));
+      assert.deepEqual(diskAfterBoot.leases, {});
+
+      // Now approve a live timed lease and confirm it writes atomically to leasesFile
+      const base = "http://127.0.0.1:" + srv.port;
+      const st = await (await fetch(base + "/api/state", { headers: { "X-OpenShell-Guard-Token": srv.token } })).json();
+      const { chunkId, candidate, rule } = st.pending[0];
+      const rTemp = await fetch(base + "/api/action", {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "X-OpenShell-Guard-Token": srv.token },
+        body: JSON.stringify({ action: "approve", chunkId, expectedCandidate: candidate, ttlSeconds: 60 })
+      });
+      assert.equal(rTemp.status, 200);
+      const diskActive = JSON.parse(readFileSync(leasesFile, "utf8"));
+      assert.ok(Number(diskActive.leases[rule]) > Date.now());
+    } finally {
+      await srv.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

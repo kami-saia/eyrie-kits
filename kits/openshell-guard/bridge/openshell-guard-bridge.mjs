@@ -17,7 +17,7 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -622,7 +622,8 @@ function parseCliArgs(argv) {
     openshellBin: process.env.OPENSHELL_BIN || "openshell",
     pollMs: 2500,
     demo: false,
-    tokenFile: process.env.OPENSHELL_GUARD_TOKEN_FILE || ""
+    tokenFile: process.env.OPENSHELL_GUARD_TOKEN_FILE || "",
+    leasesFile: process.env.OPENSHELL_GUARD_LEASES_FILE || ""
   };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
@@ -636,6 +637,7 @@ function parseCliArgs(argv) {
     else if (a === "--openshell-bin") opts.openshellBin = argv[++i];
     else if (a === "--poll-ms") opts.pollMs = Math.max(1000, Number(argv[++i]));
     else if (a === "--token-file") opts.tokenFile = argv[++i];
+    else if (a === "--leases-file") opts.leasesFile = argv[++i];
   }
   return opts;
 }
@@ -670,11 +672,26 @@ export function startBridgeServer(opts) {
     }
   }
 
+  const leasesFile = opts.leasesFile || "";
+
+  function persistLeases() {
+    if (!leasesFile) return;
+    const obj = {};
+    for (const [ruleName, l] of leases.entries()) {
+      obj[ruleName] = l.expiresAtMs;
+    }
+    const tmp = leasesFile + ".tmp." + process.pid;
+    writeFileSync(tmp, JSON.stringify({ sandbox: opts.sandbox || "", leases: obj }, null, 2) + "\n", { mode: 0o600 });
+    chmodSync(tmp, 0o600);
+    renameSync(tmp, leasesFile);
+  }
+
   function clearLease(ruleName) {
     const cur = leases.get(ruleName);
     if (cur) {
       clearTimeout(cur.timer);
       leases.delete(ruleName);
+      persistLeases();
     }
   }
 
@@ -686,10 +703,11 @@ export function startBridgeServer(opts) {
     return out;
   }
 
-  function scheduleLease(ruleName, ttlMs) {
+  function scheduleLeaseAt(ruleName, expiresAtMs, shouldPersist = true) {
     if (!ruleName || !RULE_NAME_RE.test(ruleName) || ruleName.startsWith("_provider_")) return;
-    clearLease(ruleName);
-    const expiresAtMs = Date.now() + ttlMs;
+    const prev = leases.get(ruleName);
+    if (prev) clearTimeout(prev.timer);
+    const delayMs = Math.max(0, expiresAtMs - Date.now());
     const expire = () => {
       withSandboxLock(async () => {
         const cur = leases.get(ruleName);
@@ -697,11 +715,12 @@ export function startBridgeServer(opts) {
         try {
           await client.revokeRule(ruleName);
           leases.delete(ruleName);
+          persistLeases();
           await refreshState(true);
         } catch (err) {
-          // Retry once in 5s if still active; otherwise drop lease if already revoked
           if (/not present|not found/i.test(String(err.message || ""))) {
             leases.delete(ruleName);
+            persistLeases();
             await refreshState(true);
           } else {
             const retryTimer = setTimeout(expire, 5000);
@@ -711,9 +730,29 @@ export function startBridgeServer(opts) {
         }
       }).catch(() => {});
     };
-    const timer = setTimeout(expire, ttlMs);
+    const timer = setTimeout(expire, delayMs);
     timer.unref();
     leases.set(ruleName, { ruleName, expiresAtMs, timer });
+    if (shouldPersist) persistLeases();
+  }
+
+  function scheduleLease(ruleName, ttlMs) {
+    scheduleLeaseAt(ruleName, Date.now() + ttlMs, true);
+  }
+
+  function restorePersistedLeases() {
+    if (!leasesFile || !existsSync(leasesFile)) return;
+    try {
+      const raw = JSON.parse(readFileSync(leasesFile, "utf8"));
+      if (raw && raw.sandbox && opts.sandbox && raw.sandbox !== opts.sandbox) return;
+      const entries = Object.entries((raw && raw.leases) || {});
+      for (const [ruleName, exp] of entries) {
+        const expMs = Number(exp);
+        if (RULE_NAME_RE.test(ruleName) && !ruleName.startsWith("_provider_") && Number.isFinite(expMs)) {
+          scheduleLeaseAt(ruleName, expMs, false);
+        }
+      }
+    } catch {}
   }
 
   async function refreshState(forceBroadcast = false) {
@@ -933,6 +972,7 @@ export function startBridgeServer(opts) {
       allowedHosts.add("localhost:" + actualPort);
       allowedOrigins.add("http://127.0.0.1:" + actualPort);
       allowedOrigins.add("http://localhost:" + actualPort);
+      restorePersistedLeases();
       await refreshState(false).catch(() => {});
       resolveStart({
         server,
