@@ -33,10 +33,12 @@
         constructor() {
           super();
           this.props = {};
-          this.eyrie = { haptic: () => {} };
-        }
-        emit(name, payload) {
-          if (name === "openshell.action") sendAction(payload);
+          this.eyrie = {
+            haptic: () => {},
+            send: (name, payload) => {
+              if (name === "openshell.action") sendAction(payload);
+            }
+          };
         }
       }
 

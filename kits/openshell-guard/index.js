@@ -315,11 +315,25 @@
 
     dispatchAction(payload) {
       this.busy = true;
+      if (this._busyTimer) clearTimeout(this._busyTimer);
       this.toast = { kind: "info", text: "Updating OpenShell firewall…" };
       this.render();
-      if (typeof this.emit === "function") {
-        this.emit("openshell.action", payload);
+      const sent =
+        (this.eyrie && typeof this.eyrie.send === "function" && (this.eyrie.send("openshell.action", payload, "local"), true)) ||
+        (typeof this.emit === "function" && (this.emit("openshell.action", payload), true));
+      if (!sent) {
+        this.busy = false;
+        this.toast = { kind: "err", text: "Host bridge transport unavailable" };
+        this.render();
+        return;
       }
+      this._busyTimer = setTimeout(() => {
+        if (this.busy) {
+          this.busy = false;
+          this.toast = { kind: "err", text: "Host bridge did not respond in 20s — tap Sync" };
+          this.render();
+        }
+      }, 20000);
     }
 
     onMessage(msg) {
@@ -332,6 +346,7 @@
         return;
       }
       if (msg.type === "result") {
+        if (this._busyTimer) { clearTimeout(this._busyTimer); this._busyTimer = null; }
         this.busy = false;
         if (msg.state) this.state = msg.state;
         this.toast = msg.ok
@@ -341,6 +356,7 @@
         return;
       }
       if (msg.type === "state" && msg.state) {
+        if (this._busyTimer) { clearTimeout(this._busyTimer); this._busyTimer = null; }
         this.busy = false;
         this.streamOnline = true;
         this.streamError = "";
@@ -650,6 +666,7 @@
     }
 
     onUnmount() {
+      if (this._busyTimer) clearTimeout(this._busyTimer);
       if (this._tick) clearInterval(this._tick);
       if (this._ro) this._ro.disconnect();
       this._built = false;
