@@ -416,7 +416,7 @@ class OpenShellClient {
     if (!res.ok) {
       throw new Error(stripAnsiAndWarnings(res.stderr || res.stdout).trim() || "Approval rejected by OpenShell");
     }
-    return stripAnsiAndWarnings(res.stdout).trim();
+    return { detail: stripAnsiAndWarnings(res.stdout).trim(), ruleName: target.rule || "" };
   }
 
   async rejectChunk(chunkId, reason) {
@@ -568,7 +568,7 @@ function createDemoClient(sandboxName) {
         shortId: chunkId.slice(0, 8),
         detail: "Rule '" + p.rule + "' approved"
       });
-      return "OK Chunk approved. Policy version: " + state.policy.version;
+      return { detail: "OK Chunk approved. Policy version: " + state.policy.version, ruleName: p.rule };
     },
     async rejectChunk(chunkId, reason) {
       const idx = state.pending.findIndex((p) => p.chunkId === chunkId);
@@ -648,6 +648,7 @@ export function startBridgeServer(opts) {
   }
   const client = opts.demo ? createDemoClient(opts.sandbox) : new OpenShellClient(opts);
   const sseClients = new Set();
+  const leases = new Map();
   let lastState = null;
   let lastHash = "";
   let mutationChain = Promise.resolve();
@@ -669,8 +670,55 @@ export function startBridgeServer(opts) {
     }
   }
 
+  function clearLease(ruleName) {
+    const cur = leases.get(ruleName);
+    if (cur) {
+      clearTimeout(cur.timer);
+      leases.delete(ruleName);
+    }
+  }
+
+  function snapshotLeases() {
+    const out = {};
+    for (const [ruleName, l] of leases.entries()) {
+      out[ruleName] = new Date(l.expiresAtMs).toISOString();
+    }
+    return out;
+  }
+
+  function scheduleLease(ruleName, ttlMs) {
+    if (!ruleName || !RULE_NAME_RE.test(ruleName) || ruleName.startsWith("_provider_")) return;
+    clearLease(ruleName);
+    const expiresAtMs = Date.now() + ttlMs;
+    const expire = () => {
+      withSandboxLock(async () => {
+        const cur = leases.get(ruleName);
+        if (!cur || cur.expiresAtMs !== expiresAtMs) return;
+        try {
+          await client.revokeRule(ruleName);
+          leases.delete(ruleName);
+          await refreshState(true);
+        } catch (err) {
+          // Retry once in 5s if still active; otherwise drop lease if already revoked
+          if (/not present|not found/i.test(String(err.message || ""))) {
+            leases.delete(ruleName);
+            await refreshState(true);
+          } else {
+            const retryTimer = setTimeout(expire, 5000);
+            retryTimer.unref();
+            leases.set(ruleName, { ruleName, expiresAtMs, timer: retryTimer });
+          }
+        }
+      }).catch(() => {});
+    };
+    const timer = setTimeout(expire, ttlMs);
+    timer.unref();
+    leases.set(ruleName, { ruleName, expiresAtMs, timer });
+  }
+
   async function refreshState(forceBroadcast = false) {
     const st = await client.inspectState();
+    st.leases = snapshotLeases();
     lastState = st;
     const h = JSON.stringify({
       c: st.connected,
@@ -680,7 +728,8 @@ export function startBridgeServer(opts) {
       r: st.activeRules,
       d: st.denials,
       pr: st.providers,
-      hi: st.history?.length
+      hi: st.history?.length,
+      ls: st.leases
     });
     if (forceBroadcast || h !== lastHash) {
       lastHash = h;
@@ -824,14 +873,29 @@ export function startBridgeServer(opts) {
           const result = await withSandboxLock(async () => {
             let detail = "";
             if (action === "approve") {
-              detail = await client.approveChunk(
+              const rawTtl = body.ttlSeconds === undefined || body.ttlSeconds === null ? 0 : Number(body.ttlSeconds);
+              if (!Number.isFinite(rawTtl) || rawTtl < 0 || rawTtl > 3600) {
+                throw new Error("ttlSeconds must be 0 (permanent) or between 1 and 3600 seconds");
+              }
+              const approved = await client.approveChunk(
                 String(body.chunkId || ""),
                 body.expectedCandidate ? String(body.expectedCandidate) : ""
               );
+              detail = typeof approved === "string" ? approved : approved.detail;
+              const approvedRule = typeof approved === "object" && approved ? approved.ruleName : "";
+              if (rawTtl > 0 && approvedRule) {
+                scheduleLease(approvedRule, Math.round(rawTtl * 1000));
+                detail = "Allowed " + approvedRule + " for " + (rawTtl >= 60 ? Math.round(rawTtl / 60) + "m" : rawTtl + "s") + " (auto-revokes)";
+              } else if (approvedRule) {
+                clearLease(approvedRule);
+                detail = "Whitelisted " + approvedRule + " (permanent until revoked)";
+              }
             } else if (action === "reject") {
               detail = await client.rejectChunk(String(body.chunkId || ""), body.reason);
             } else if (action === "revoke") {
-              detail = await client.revokeRule(String(body.ruleName || ""));
+              const rName = String(body.ruleName || "");
+              detail = await client.revokeRule(rName);
+              clearLease(rName);
             } else if (action === "detach") {
               detail = await client.detachProvider(String(body.provider || ""));
             } else if (action === "refresh") {
@@ -876,6 +940,8 @@ export function startBridgeServer(opts) {
         token,
         close: () => {
           clearInterval(pollTimer);
+          for (const l of leases.values()) clearTimeout(l.timer);
+          leases.clear();
           for (const c of sseClients) c.end();
           sseClients.clear();
           return new Promise((r) => server.close(r));

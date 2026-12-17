@@ -75,8 +75,9 @@
     "details.tech summary::-webkit-details-marker { display:none; }",
     "details.tech[open] summary { color:var(--nv); margin-bottom:6px; }",
     ".note-sm { font-size:11.5px; color:var(--nv-muted); margin-top:4px; line-height:1.35; }",
-    ".acts { display:flex; gap:8px; flex-wrap:wrap; margin-top:2px; }",
-    ".btn { flex:1; min-width:118px; min-height:42px; padding:0 14px; border-radius:8px; border:1px solid var(--nv-subtle); background:#141914; color:var(--nv-text); font:inherit; font-size:13px; font-weight:800; letter-spacing:.03em; text-transform:uppercase; cursor:pointer; }",
+    ".acts { display:flex; gap:7px; flex-wrap:wrap; margin-top:2px; }",
+    ".btn { flex:1; min-width:86px; min-height:42px; padding:0 10px; border-radius:8px; border:1px solid var(--nv-subtle); background:#141914; color:var(--nv-text); font:inherit; font-size:12px; font-weight:800; letter-spacing:.03em; text-transform:uppercase; cursor:pointer; white-space:nowrap; }",
+    ".btn.subtle { color:var(--nv-muted); border-color:rgba(255,255,255,.14); background:rgba(255,255,255,.03); }",
     ".btn.primary { background:linear-gradient(180deg, #86d100 0%, #76b900 100%); color:var(--nv-ink); border-color:#9ae600; box-shadow:0 4px 18px rgba(118,185,0,.32); }",
     ".btn.danger { color:#fca5a5; border-color:rgba(248,113,113,.45); background:rgba(239,68,68,.13); }",
     ".btn.sm { flex:none; min-width:0; min-height:36px; padding:0 12px; font-size:12px; }",
@@ -263,11 +264,12 @@
         if (!btn || this.busy || !this.streamOnline) return;
         const op = btn.dataset.op;
         this._haptic("tap");
-        if (op === "approve") {
+        if (op === "approve-temp" || op === "approve-always") {
           this.dispatchAction({
             action: "approve",
             chunkId: btn.dataset.id,
-            expectedCandidate: btn.dataset.candidate || ""
+            expectedCandidate: btn.dataset.candidate || "",
+            ttlSeconds: op === "approve-temp" ? 300 : 0
           });
         } else if (op === "open-reject") {
           this.rejectOpen = this.rejectOpen === btn.dataset.id ? null : btn.dataset.id;
@@ -289,6 +291,11 @@
 
       this._ro = new ResizeObserver(() => this.layout());
       this._ro.observe(this);
+      this._tick = setInterval(() => {
+        if (this.tab === "policy" && this.state && this.state.leases && Object.keys(this.state.leases).length > 0) {
+          this.render();
+        }
+      }, 1000);
       this.layout();
       this.render();
     }
@@ -393,7 +400,8 @@
                   "</div>"
                 : '<div class="acts">' +
                     '<button class="btn danger" data-op="open-reject" data-id="' + esc(p.chunkId) + '" type="button"' + disabledAttr + ">Block</button>" +
-                    '<button class="btn primary" data-op="approve" data-id="' + esc(p.chunkId) + '" data-candidate="' + esc(p.candidate || "") + '" type="button"' + (disabledAttr || (!p.candidate ? " disabled" : "")) + ">" + (this.busy ? "Working…" : !p.candidate ? "No Candidate" : "Allow") + "</button>" +
+                    '<button class="btn primary" data-op="approve-temp" data-id="' + esc(p.chunkId) + '" data-candidate="' + esc(p.candidate || "") + '" type="button"' + (disabledAttr || (!p.candidate ? " disabled" : "")) + ">" + (this.busy ? "Working…" : !p.candidate ? "No Candidate" : "Allow 5m") + "</button>" +
+                    '<button class="btn subtle" data-op="approve-always" data-id="' + esc(p.chunkId) + '" data-candidate="' + esc(p.candidate || "") + '" type="button"' + (disabledAttr || (!p.candidate ? " disabled" : "")) + ">Always</button>" +
                   "</div>";
             return (
               '<article class="card risk-' + info.level + '">' +
@@ -494,14 +502,26 @@
             const firstEp = (r.endpoints || [])[0] || {};
             const title = firstEp.host ? firstEp.host + (firstEp.port && firstEp.port !== "443" ? ":" + firstEp.port : "") : r.name;
             const apps = (r.binaries || []).map(baseName).join(", ");
+            const leaseIso = st.leases && st.leases[r.name];
+            let leaseSub = isProv ? "Allowed automatically for an attached API key" : "Whitelisted (permanent)";
+            let leaseBadge = "";
+            if (!isProv && leaseIso) {
+              const remSec = Math.max(0, Math.ceil((Date.parse(leaseIso) - Date.now()) / 1000));
+              const fmt = remSec >= 60 ? Math.floor(remSec / 60) + "m " + String(remSec % 60).padStart(2, "0") + "s" : remSec + "s";
+              leaseSub = "Temporary access · auto-revokes in " + fmt;
+              leaseBadge = '<span class="pill warn">TEMP · ' + esc(fmt) + "</span>";
+            }
             return (
               '<article class="card risk-low">' +
                 '<div class="c-head">' +
                   '<div><div class="c-title">' + esc(title) + "</div>" +
-                  '<div class="c-sub">' + (isProv ? "Allowed automatically for an attached API key" : "Approved by you") + (apps ? " · " + esc(apps) : "") + "</div></div>" +
-                  (isProv
-                    ? '<span class="pill ok">KEY-MANAGED</span>'
-                    : '<button class="btn danger sm" data-op="revoke" data-rule="' + esc(r.name) + '" type="button"' + disabledAttr + ">Revoke</button>") +
+                  '<div class="c-sub">' + esc(leaseSub) + (apps ? " · " + esc(apps) : "") + "</div></div>" +
+                  '<div style="display:flex;gap:6px;align-items:center">' +
+                    leaseBadge +
+                    (isProv
+                      ? '<span class="pill ok">KEY-MANAGED</span>'
+                      : '<button class="btn danger sm" data-op="revoke" data-rule="' + esc(r.name) + '" type="button"' + disabledAttr + ">Revoke</button>') +
+                  "</div>" +
                 "</div>" +
                 '<details class="tech">' +
                   "<summary><span>Rule details</span><span>▸</span></summary>" +
@@ -630,6 +650,7 @@
     }
 
     onUnmount() {
+      if (this._tick) clearInterval(this._tick);
       if (this._ro) this._ro.disconnect();
       this._built = false;
       if (this.shadowRoot) this.shadowRoot.innerHTML = "";

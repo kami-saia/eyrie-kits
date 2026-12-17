@@ -253,3 +253,38 @@ test("bridge enforces auth, origin/host validation, candidate binding, serializa
     await srv.close();
   }
 });
+
+test("temporary approval creates a timed lease and auto-revokes cleanly on expiry", async () => {
+  const srv = await startBridgeServer({ port: 0, demo: true, sandbox: "openclaw-ttl", pollMs: 60000 });
+  try {
+    const base = "http://127.0.0.1:" + srv.port;
+    const st = await (await fetch(base + "/api/state", { headers: { "X-OpenShell-Guard-Token": srv.token } })).json();
+    const { chunkId, candidate, rule } = st.pending[0];
+
+    // Invalid TTL rejected (409)
+    const rBadTtl = await fetch(base + "/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OpenShell-Guard-Token": srv.token },
+      body: JSON.stringify({ action: "approve", chunkId, expectedCandidate: candidate, ttlSeconds: 99999 })
+    });
+    assert.equal(rBadTtl.status, 409);
+
+    // Short 0.15s temporary lease approves, exposes state.leases[rule], and auto-revokes!
+    const rTemp = await fetch(base + "/api/action", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", "X-OpenShell-Guard-Token": srv.token },
+      body: JSON.stringify({ action: "approve", chunkId, expectedCandidate: candidate, ttlSeconds: 0.15 })
+    });
+    assert.equal(rTemp.status, 200);
+    const tempJson = await rTemp.json();
+    assert.equal(tempJson.state.activeRules.length, 1);
+    assert.ok(tempJson.state.leases[rule]);
+
+    await new Promise((r) => setTimeout(r, 320));
+    const afterExp = await (await fetch(base + "/api/state", { headers: { "X-OpenShell-Guard-Token": srv.token } })).json();
+    assert.equal(afterExp.activeRules.length, 0);
+    assert.equal(afterExp.leases[rule], undefined);
+  } finally {
+    await srv.close();
+  }
+});
