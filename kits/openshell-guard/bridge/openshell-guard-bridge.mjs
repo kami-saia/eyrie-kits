@@ -17,8 +17,9 @@
  */
 import { execFile } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
@@ -250,6 +251,7 @@ export function buildInspectionSnapshot({
   sandbox,
   gateway,
   pendingRes,
+  rejectedRes,
   histRes,
   polMetaRes,
   polFullRes,
@@ -258,6 +260,7 @@ export function buildInspectionSnapshot({
 }) {
   const sources = {
     pending: Boolean(pendingRes && pendingRes.ok),
+    rejected: Boolean(rejectedRes && rejectedRes.ok),
     history: Boolean(histRes && histRes.ok),
     policy: Boolean(polMetaRes && polMetaRes.ok),
     policyFull: Boolean(polFullRes && polFullRes.ok),
@@ -267,6 +270,7 @@ export function buildInspectionSnapshot({
   const errors = [];
   for (const [name, res] of [
     ["pending", pendingRes],
+    ["rejected", rejectedRes],
     ["policy", polMetaRes],
     ["policyFull", polFullRes],
     ["providers", provRes],
@@ -281,6 +285,7 @@ export function buildInspectionSnapshot({
 
   const connected = sources.pending && sources.policy;
   const pending = sources.pending ? parseRuleChunks(pendingRes.stdout) : null;
+  const rejected = sources.rejected ? parseRuleChunks(rejectedRes.stdout) : null;
   const pendingEndpoints = new Set();
   for (const p of pending || []) {
     for (const ep of p.endpoints) {
@@ -313,10 +318,17 @@ export function buildInspectionSnapshot({
     policy,
     activeRules,
     pending,
+    rejected,
     denials,
     history,
     providers
   };
+}
+
+// Only a policy we actually read can prove a rule is gone. CLI errors that merely say
+// "not found" must never drop a deadline.
+function ruleAbsent(message) {
+  return Object.assign(new Error(message), { ruleAbsent: true });
 }
 
 // --- OpenShell CLI runner (strict execFile, zero shell) ---
@@ -361,6 +373,7 @@ class OpenShellClient {
     } catch (err) {
       return {
         ok: false,
+        timedOut: Boolean(err.killed),
         code: err.code ?? 1,
         stdout: String(err.stdout || ""),
         stderr: String(err.stderr || err.message || "command failed")
@@ -373,8 +386,9 @@ class OpenShellClient {
     if (!SAFE_NAME_RE.test(sb)) {
       throw new Error("Invalid sandbox name configured");
     }
-    const [pendingRes, histRes, polMetaRes, polFullRes, provRes, logsRes] = await Promise.all([
+    const [pendingRes, rejectedRes, histRes, polMetaRes, polFullRes, provRes, logsRes] = await Promise.all([
       this.run(["rule", "get", sb, "--status", "pending"], 15000),
+      this.run(["rule", "get", sb, "--status", "rejected"], 15000),
       this.run(["rule", "history", sb], 15000),
       this.run(["policy", "get", sb], 15000),
       this.run(["policy", "get", sb, "--full"], 15000),
@@ -386,6 +400,7 @@ class OpenShellClient {
       sandbox: sb,
       gateway: this.gateway || this.gatewayEndpoint || "active-default",
       pendingRes,
+      rejectedRes,
       histRes,
       polMetaRes,
       polFullRes,
@@ -394,16 +409,19 @@ class OpenShellClient {
     });
   }
 
-  async approveChunk(chunkId, expectedCandidate) {
+  // beforeApprove runs once the proposal is verified and before anything changes in OpenShell.
+  async approveChunk(chunkId, expectedCandidate, beforeApprove) {
     if (!UUID_RE.test(chunkId)) throw new Error("Invalid proposal chunk ID");
     if (!expectedCandidate || !CANDIDATE_RE.test(expectedCandidate)) {
       throw new Error("Reviewed candidate fingerprint is required for approval");
     }
-    const fresh = await this.run(["rule", "get", this.sandbox, "--status", "pending"], 15000);
+    const fresh = await this.run(["rule", "get", this.sandbox], 15000);
     if (!fresh.ok) throw new Error("Unable to verify pending proposals before approval");
     const chunks = parseRuleChunks(fresh.stdout);
     const target = chunks.find((c) => c.chunkId.toLowerCase() === chunkId.toLowerCase());
-    if (!target) {
+    // OpenShell never re-proposes a rejected endpoint, so a site the operator blocked or
+    // revoked earlier must stay approvable from its existing proposal.
+    if (!target || (target.status !== "pending" && target.status !== "rejected")) {
       throw new Error("Proposal is no longer pending (already decided or superseded — refresh to review)");
     }
     if (!target.candidate || !CANDIDATE_RE.test(target.candidate)) {
@@ -412,11 +430,49 @@ class OpenShellClient {
     if (target.candidate.toLowerCase() !== expectedCandidate.toLowerCase()) {
       throw new Error("Proposal candidate changed since preview — refresh and review again");
     }
+    if (beforeApprove) beforeApprove(target.rule);
     const res = await this.run(["rule", "approve", this.sandbox, "--chunk-id", target.chunkId], 30000);
     if (!res.ok) {
-      throw new Error(stripAnsiAndWarnings(res.stderr || res.stdout).trim() || "Approval rejected by OpenShell");
+      const msg = stripAnsiAndWarnings(res.stderr || res.stdout).trim();
+      // Any policy change makes OpenShell re-check older proposals on the next approve, which
+      // changes the fingerprint. The operator reviewed the old one, so they have to confirm again.
+      const recheck = /re-evaluated/i.test(msg);
+      const err = new Error(recheck ? "OpenShell rechecked this request. Review it and allow it again" : msg || "Approval rejected by OpenShell");
+      err.mayHaveApplied = !recheck && !/chunk status is/i.test(msg) && (res.timedOut || (await this.hasRule(target.rule)) !== false);
+      throw err;
     }
-    return { detail: stripAnsiAndWarnings(res.stdout).trim(), ruleName: target.rule || "" };
+    const detail = stripAnsiAndWarnings(res.stdout).trim();
+    const version = (detail.match(/Policy version:\s*(\d+)/i) || [])[1] || "";
+    return { detail, ruleName: target.rule || "", version };
+  }
+
+  // null means the policy could not be read.
+  async hasRule(ruleName) {
+    const res = await this.run(["policy", "get", this.sandbox, "--full"], 15000);
+    if (!res.ok) return null;
+    const yaml = parsePolicySummary(res.stdout).yaml || stripAnsiAndWarnings(res.stdout);
+    return parsePolicyRulesFromYaml(yaml).some((r) => r.name === ruleName);
+  }
+
+  // "rule approve" returns before the supervisor enforces the new revision (up to about 10s
+  // on a live gateway). Superseded means a newer revision took over, so callers must still
+  // check that the rule exists.
+  async waitForPolicy(version, isCancelled = () => false, timeoutMs = 30000) {
+    if (!version) return false;
+    const deadline = Date.now() + timeoutMs;
+    while (!isCancelled() && Date.now() < deadline) {
+      const res = await this.run(["policy", "list", this.sandbox], Math.min(15000, Math.max(1, deadline - Date.now())));
+      if (res.ok) {
+        for (const line of stripAnsiAndWarnings(res.stdout).split("\n")) {
+          const m = line.match(/^\s*(\d+)\s+\S+\s+([A-Za-z]+)/);
+          if (!m || m[1] !== String(version)) continue;
+          if (/^(loaded|superseded)$/i.test(m[2])) return true;
+          if (/^failed$/i.test(m[2])) throw new Error("OpenShell failed to load the approved policy");
+        }
+      }
+      await new Promise((r) => setTimeout(r, 500));
+    }
+    return false;
   }
 
   async rejectChunk(chunkId, reason) {
@@ -439,6 +495,26 @@ class OpenShellClient {
     return stripAnsiAndWarnings(res.stdout).trim();
   }
 
+  // Removing a rule leaves its proposal marked "approved", which OpenShell refuses to
+  // approve again and never re-proposes. Reject it so the operator can allow it later.
+  async reopenProposal(ruleName) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const all = await this.run(["rule", "get", this.sandbox], 15000);
+      if (!all.ok) continue;
+      let ok = true;
+      for (const c of parseRuleChunks(all.stdout)) {
+        if (c.rule !== ruleName || c.status !== "approved") continue;
+        const rej = await this.run(
+          ["rule", "reject", this.sandbox, "--chunk-id", c.chunkId, "--reason", "Access revoked by operator"],
+          30000
+        );
+        if (!rej.ok) ok = false;
+      }
+      if (ok) return true;
+    }
+    return false;
+  }
+
   async revokeRule(ruleName) {
     if (!RULE_NAME_RE.test(ruleName)) throw new Error("Invalid rule name");
     if (ruleName.startsWith("_provider_")) {
@@ -450,7 +526,11 @@ class OpenShellClient {
       parsePolicySummary(polRes.stdout).yaml || stripAnsiAndWarnings(polRes.stdout)
     );
     if (!currentRules.some((r) => r.name === ruleName)) {
-      throw new Error("Rule is not present in the effective policy");
+      // An earlier revoke may have been cut short (Ctrl+C also stops the running openshell command).
+      if (!(await this.reopenProposal(ruleName))) {
+        console.error("OpenShell Guard: " + ruleName + " is blocked, but it may not be possible to allow it again.");
+      }
+      throw ruleAbsent("Rule is not present in the effective policy");
     }
     const res = await this.run(
       ["policy", "update", this.sandbox, "--remove-rule", ruleName, "--wait"],
@@ -459,7 +539,8 @@ class OpenShellClient {
     if (!res.ok) {
       throw new Error(stripAnsiAndWarnings(res.stderr || res.stdout).trim() || "Revoke failed");
     }
-    return stripAnsiAndWarnings(res.stdout).trim();
+    const reopened = await this.reopenProposal(ruleName);
+    return "Revoked " + ruleName + (reopened ? "" : " (blocked now, but it may not be possible to allow it again)");
   }
 
   async detachProvider(providerName) {
@@ -488,7 +569,7 @@ function createDemoClient(sandboxName) {
     demoMode: true,
     connected: true,
     partial: false,
-    sources: { pending: true, history: true, policy: true, policyFull: true, providers: true, denials: true },
+    sources: { pending: true, rejected: true, history: true, policy: true, policyFull: true, providers: true, denials: true },
     error: "",
     errors: [],
     sandbox: sandboxName || "openclaw-demo",
@@ -536,26 +617,34 @@ function createDemoClient(sandboxName) {
       { name: "openrouter-guard", type: "openrouter-guard", credentialKeys: 1, configKeys: 0 }
     ]
   };
+  state.rejected = [];
+  const approved = [];
   return {
+    async waitForPolicy() {
+      return true;
+    },
     async inspectState() {
       state.updatedAt = new Date().toISOString();
       return structuredClone(state);
     },
-    async approveChunk(chunkId, expectedCandidate) {
+    async approveChunk(chunkId, expectedCandidate, beforeApprove) {
       if (!UUID_RE.test(chunkId)) throw new Error("Invalid proposal chunk ID");
       if (!expectedCandidate || !CANDIDATE_RE.test(expectedCandidate)) {
         throw new Error("Reviewed candidate fingerprint is required for approval");
       }
-      const idx = state.pending.findIndex((p) => p.chunkId === chunkId);
-      if (idx < 0) throw new Error("Proposal is no longer pending");
-      const p = state.pending[idx];
+      const from = [state.pending, state.rejected].find((l) => l.some((p) => p.chunkId === chunkId));
+      if (!from) throw new Error("Proposal is no longer pending");
+      const idx = from.findIndex((p) => p.chunkId === chunkId);
+      const p = from[idx];
       if (!p.candidate || !CANDIDATE_RE.test(p.candidate)) {
         throw new Error("Fresh proposal is missing a verifiable candidate fingerprint");
       }
       if (p.candidate.toLowerCase() !== expectedCandidate.toLowerCase()) {
         throw new Error("Proposal candidate changed since preview — refresh and review again");
       }
-      state.pending.splice(idx, 1);
+      if (beforeApprove) beforeApprove(p.rule);
+      from.splice(idx, 1);
+      approved.push(p);
       state.policy.version = String(Number(state.policy.version) + 1);
       state.activeRules.push({
         name: p.rule,
@@ -574,6 +663,7 @@ function createDemoClient(sandboxName) {
       const idx = state.pending.findIndex((p) => p.chunkId === chunkId);
       if (idx < 0) throw new Error("Proposal is no longer pending");
       const [p] = state.pending.splice(idx, 1);
+      state.rejected.push({ ...p, status: "rejected" });
       state.history.unshift({
         timestamp: new Date().toISOString().slice(0, 19).replace("T", " "),
         action: "rejected",
@@ -587,10 +677,12 @@ function createDemoClient(sandboxName) {
         throw new Error("Provider-managed rule: detach the provider in Vault instead");
       }
       const idx = state.activeRules.findIndex((r) => r.name === ruleName);
-      if (idx < 0) throw new Error("Rule not found in effective policy");
+      if (idx < 0) throw ruleAbsent("Rule not found in effective policy");
       state.activeRules.splice(idx, 1);
       state.policy.version = String(Number(state.policy.version) + 1);
-      return "Policy version " + state.policy.version + " loaded";
+      const ai = approved.findIndex((p) => p.rule === ruleName);
+      if (ai >= 0) state.rejected.push({ ...approved.splice(ai, 1)[0], status: "rejected" });
+      return "Revoked " + ruleName;
     },
     async detachProvider(providerName) {
       const idx = state.providers.findIndex((p) => p.name === providerName);
@@ -642,6 +734,14 @@ function parseCliArgs(argv) {
   return opts;
 }
 
+// Temporary approvals are timed by this process, so their deadlines must outlive it.
+export function defaultLeasesFile(opts, env = process.env) {
+  const slug = (v) => String(v).replace(/[^A-Za-z0-9_.-]+/g, "_");
+  const base = env.XDG_STATE_HOME || join(homedir(), ".local", "state");
+  const scope = [opts.gateway || opts.gatewayEndpoint || "default", opts.workspace || "default", opts.sandbox];
+  return join(base, "openshell-guard", "leases-" + scope.map(slug).join("-") + ".json");
+}
+
 export function startBridgeServer(opts) {
   const token = randomBytes(32).toString("hex");
   if (opts.tokenFile) {
@@ -654,6 +754,7 @@ export function startBridgeServer(opts) {
   let lastState = null;
   let lastHash = "";
   let mutationChain = Promise.resolve();
+  let stopping = false;
 
   function withSandboxLock(fn) {
     const next = mutationChain.then(fn, fn);
@@ -704,7 +805,9 @@ export function startBridgeServer(opts) {
   }
 
   function scheduleLeaseAt(ruleName, expiresAtMs, shouldPersist = true) {
-    if (!ruleName || !RULE_NAME_RE.test(ruleName) || ruleName.startsWith("_provider_")) return;
+    if (!ruleName || !RULE_NAME_RE.test(ruleName) || ruleName.startsWith("_provider_")) {
+      throw new Error("This rule cannot be allowed temporarily");
+    }
     const prev = leases.get(ruleName);
     if (prev) clearTimeout(prev.timer);
     const delayMs = Math.max(0, expiresAtMs - Date.now());
@@ -718,7 +821,7 @@ export function startBridgeServer(opts) {
           persistLeases();
           await refreshState(true);
         } catch (err) {
-          if (/not present|not found/i.test(String(err.message || ""))) {
+          if (err.ruleAbsent) {
             leases.delete(ruleName);
             persistLeases();
             await refreshState(true);
@@ -740,6 +843,72 @@ export function startBridgeServer(opts) {
     scheduleLeaseAt(ruleName, Date.now() + ttlMs, true);
   }
 
+  // Put back whatever deadline the rule had before an approval that did not go through.
+  function restoreLease(ruleName, prev) {
+    if (prev) scheduleLeaseAt(ruleName, prev.expiresAtMs);
+    else clearLease(ruleName);
+  }
+
+  // Save the deadline before OpenShell opens access, so no failure leaves access untimed.
+  function reserveLease(ruleName, ttlMs) {
+    const prev = leases.get(ruleName);
+    try {
+      scheduleLease(ruleName, ttlMs);
+    } catch (err) {
+      const cur = leases.get(ruleName);
+      if (cur && cur !== prev) {
+        clearTimeout(cur.timer);
+        leases.delete(ruleName);
+        if (prev) scheduleLeaseAt(ruleName, prev.expiresAtMs, false);
+      }
+      throw new Error("Nothing was allowed: the time limit could not be saved (" + err.message + ")");
+    }
+    return prev;
+  }
+
+  async function approve(body) {
+    const ttl = body.ttlSeconds === undefined || body.ttlSeconds === null ? 0 : Number(body.ttlSeconds);
+    if (!Number.isFinite(ttl) || (ttl !== 0 && ttl < 1) || ttl > 3600) {
+      throw new Error("ttlSeconds must be 0 (permanent) or between 1 and 3600 seconds");
+    }
+    const ttlMs = Math.round(ttl * 1000);
+    const { ruleName, version, lease } = await withSandboxLock(async () => {
+      if (stopping) throw new Error("OpenShell Guard is stopping");
+      let reserved = null;
+      let prev = null;
+      try {
+        const res = await client.approveChunk(String(body.chunkId || ""), String(body.expectedCandidate || ""), (rule) => {
+          if (!ttlMs) return;
+          prev = reserveLease(rule, ttlMs);
+          reserved = rule;
+        });
+        if (!ttlMs) clearLease(res.ruleName);
+        return { ...res, lease: leases.get(res.ruleName) };
+      } catch (err) {
+        if (reserved && !err.mayHaveApplied) restoreLease(reserved, prev);
+        if (reserved && err.mayHaveApplied) err.message += " (it may still have been allowed; if so, it ends at the time limit)";
+        throw err;
+      }
+    });
+    // Outside the lock: a revoke or shutdown must not queue behind this wait.
+    const loaded = await client.waitForPolicy(version, () => stopping);
+    return withSandboxLock(async () => {
+      // Restart the clock now that access is live, unless something else changed it meanwhile.
+      if (loaded && ttlMs && lease && leases.get(ruleName) === lease) scheduleLease(ruleName, ttlMs);
+      const state = await refreshState(true);
+      if (!Array.isArray(state.activeRules)) {
+        throw new Error("Approval sent, but OpenShell's policy could not be read to confirm it" + (ttlMs ? ". The time limit still applies" : ""));
+      }
+      if (!state.activeRules.some((r) => r.name === ruleName)) {
+        throw new Error("Access to this site ended before it took effect");
+      }
+      const detail = ttlMs
+        ? "Allowed " + ruleName + " for " + (ttl >= 60 ? Math.round(ttl / 60) + "m" : ttl + "s") + " (auto-revokes)"
+        : "Whitelisted " + ruleName + " (permanent until revoked)";
+      return { ok: true, action: "approve", detail: detail + (loaded ? "" : " — still loading, retry in a few seconds"), state };
+    });
+  }
+
   function restorePersistedLeases() {
     if (!leasesFile || !existsSync(leasesFile)) return;
     try {
@@ -752,7 +921,9 @@ export function startBridgeServer(opts) {
           scheduleLeaseAt(ruleName, expMs, false);
         }
       }
-    } catch {}
+    } catch (err) {
+      console.error("OpenShell Guard: could not read " + leasesFile + " (" + err.message + "). Check the Allowed tab for temporary access that is still open.");
+    }
   }
 
   async function refreshState(forceBroadcast = false) {
@@ -764,6 +935,7 @@ export function startBridgeServer(opts) {
       pa: st.partial,
       v: st.policy?.version,
       p: st.pending,
+      rj: st.rejected,
       r: st.activeRules,
       d: st.denials,
       pr: st.providers,
@@ -909,27 +1081,10 @@ export function startBridgeServer(opts) {
         }
         const action = String(body.action || "");
         try {
-          const result = await withSandboxLock(async () => {
+          const result = action === "approve" ? await approve(body) : await withSandboxLock(async () => {
+            if (stopping) throw new Error("OpenShell Guard is stopping");
             let detail = "";
-            if (action === "approve") {
-              const rawTtl = body.ttlSeconds === undefined || body.ttlSeconds === null ? 0 : Number(body.ttlSeconds);
-              if (!Number.isFinite(rawTtl) || rawTtl < 0 || rawTtl > 3600) {
-                throw new Error("ttlSeconds must be 0 (permanent) or between 1 and 3600 seconds");
-              }
-              const approved = await client.approveChunk(
-                String(body.chunkId || ""),
-                body.expectedCandidate ? String(body.expectedCandidate) : ""
-              );
-              detail = typeof approved === "string" ? approved : approved.detail;
-              const approvedRule = typeof approved === "object" && approved ? approved.ruleName : "";
-              if (rawTtl > 0 && approvedRule) {
-                scheduleLease(approvedRule, Math.round(rawTtl * 1000));
-                detail = "Allowed " + approvedRule + " for " + (rawTtl >= 60 ? Math.round(rawTtl / 60) + "m" : rawTtl + "s") + " (auto-revokes)";
-              } else if (approvedRule) {
-                clearLease(approvedRule);
-                detail = "Whitelisted " + approvedRule + " (permanent until revoked)";
-              }
-            } else if (action === "reject") {
+            if (action === "reject") {
               detail = await client.rejectChunk(String(body.chunkId || ""), body.reason);
             } else if (action === "revoke") {
               const rName = String(body.ruleName || "");
@@ -947,7 +1102,9 @@ export function startBridgeServer(opts) {
           });
           sendJson(res, 200, result);
         } catch (err) {
-          sendJson(res, 409, { ok: false, error: err.message || "Action failed" });
+          // Send fresh state too: after a recheck the operator needs the new fingerprint.
+          const state = action === "approve" ? await refreshState(true).catch(() => undefined) : undefined;
+          sendJson(res, 409, { ok: false, error: err.message || "Action failed", state });
         }
         return;
       }
@@ -962,6 +1119,18 @@ export function startBridgeServer(opts) {
     refreshState(false).catch(() => {});
   }, opts.pollMs);
   pollTimer.unref();
+
+  function close() {
+    clearInterval(pollTimer);
+    for (const l of leases.values()) clearTimeout(l.timer);
+    leases.clear();
+    for (const c of sseClients) c.end();
+    sseClients.clear();
+    return new Promise((r) => {
+      server.close(r);
+      server.closeIdleConnections();
+    });
+  }
 
   return new Promise((resolveStart, rejectStart) => {
     server.on("error", rejectStart);
@@ -978,14 +1147,26 @@ export function startBridgeServer(opts) {
         server,
         port: actualPort,
         token,
-        close: () => {
-          clearInterval(pollTimer);
-          for (const l of leases.values()) clearTimeout(l.timer);
-          leases.clear();
-          for (const c of sseClients) c.end();
-          sseClients.clear();
-          return new Promise((r) => server.close(r));
-        }
+        // Deliberate stop: finish the running change, end temporary access, then close.
+        // Returns how many approvals could not be revoked; their deadlines stay on disk.
+        shutdown: async () => {
+          stopping = true;
+          const left = await withSandboxLock(async () => {
+            for (const ruleName of [...leases.keys()]) {
+              try {
+                await client.revokeRule(ruleName);
+                clearLease(ruleName);
+              } catch (err) {
+                if (err.ruleAbsent) clearLease(ruleName);
+              }
+            }
+            return leases.size;
+          });
+          await close();
+          return left;
+        },
+        // Stops without revoking. Saved deadlines resume on the next start.
+        close
       });
     });
   });
@@ -997,8 +1178,22 @@ if (import.meta.url === "file://" + process.argv[1]) {
     console.error("Usage: openshell-guard-bridge.mjs --sandbox <name> [--port 18991] [--gateway <name>] [--demo]");
     process.exit(2);
   }
+  if (!opts.demo && !opts.leasesFile) {
+    opts.leasesFile = defaultLeasesFile(opts);
+    mkdirSync(dirname(opts.leasesFile), { recursive: true, mode: 0o700 });
+  }
   startBridgeServer(opts)
-    .then(({ port }) => {
+    .then(({ port, shutdown }) => {
+      let signalled = false;
+      const stop = async () => {
+        if (signalled) return;
+        signalled = true;
+        const left = await shutdown();
+        if (left) console.error("OpenShell Guard: " + left + " temporary approval(s) could not be revoked; start the bridge again to finish.");
+        process.exit(left ? 1 : 0);
+      };
+      process.on("SIGINT", stop);
+      process.on("SIGTERM", stop);
       console.log("OpenShell Guard listening on http://127.0.0.1:" + port + "/ (sandbox=" + (opts.sandbox || "openclaw-demo") + (opts.demo ? ", preview-mode" : "") + ")");
     })
     .catch((err) => {

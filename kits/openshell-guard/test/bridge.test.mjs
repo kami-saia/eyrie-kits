@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import {
   buildInspectionSnapshot,
+  defaultLeasesFile,
   parsePolicyRulesFromYaml,
   parsePolicySummary,
   parseProviders,
@@ -272,18 +275,18 @@ test("temporary approval creates a timed lease and auto-revokes cleanly on expir
     });
     assert.equal(rBadTtl.status, 409);
 
-    // Short 0.15s temporary lease approves, exposes state.leases[rule], and auto-revokes!
+    // Short 1s temporary lease approves, exposes state.leases[rule], and auto-revokes!
     const rTemp = await fetch(base + "/api/action", {
       method: "POST",
       headers: { "Content-Type": "application/json", "X-OpenShell-Guard-Token": srv.token },
-      body: JSON.stringify({ action: "approve", chunkId, expectedCandidate: candidate, ttlSeconds: 0.15 })
+      body: JSON.stringify({ action: "approve", chunkId, expectedCandidate: candidate, ttlSeconds: 1 })
     });
     assert.equal(rTemp.status, 200);
     const tempJson = await rTemp.json();
     assert.equal(tempJson.state.activeRules.length, 1);
     assert.ok(tempJson.state.leases[rule]);
 
-    await new Promise((r) => setTimeout(r, 320));
+    await new Promise((r) => setTimeout(r, 1200));
     const afterExp = await (await fetch(base + "/api/state", { headers: { "X-OpenShell-Guard-Token": srv.token } })).json();
     assert.equal(afterExp.activeRules.length, 0);
     assert.equal(afterExp.leases[rule], undefined);
@@ -325,4 +328,272 @@ test("persisted leases survive restart and immediately reconcile expired rules o
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+// Stub CLI mirroring the live OpenShell v0.1.12 semantics these tests depend on:
+// approvals load late, removed rules leave an "approved" proposal behind, and
+// "rule approve" refuses proposals that are already approved.
+const STUB_CLI = [
+  "#!/usr/bin/env node",
+  'const fs = require("node:fs");',
+  "const f = process.env.STUB_STATE;",
+  'const st = JSON.parse(fs.readFileSync(f, "utf8"));',
+  'const a = process.argv.slice(2).filter((x, i, l) => x !== "--color" && l[i - 1] !== "--color");',
+  "const save = () => fs.writeFileSync(f, JSON.stringify(st));",
+  'const flag = (n) => { const i = a.indexOf(n); return i < 0 ? "" : a[i + 1]; };',
+  'const cmd = a.slice(0, 2).join(" ");',
+  'if (cmd === "rule get") {',
+  '  const want = flag("--status");',
+  '  if (want && want !== st.status) console.log("No network rules for sandbox \'sb\'");',
+  '  else console.log(["Network Rules:  (version 1, 1 chunk)", "", "  Chunk: " + st.chunk, "  Status: " + st.status, "  Rule: " + st.rule, "  Binary: /usr/bin/curl", "  Candidate: " + st.candidate, "  Endpoints: " + st.endpoint + " [L4, no HTTP method/path filter]", "  Binaries: /usr/bin/curl"].join("\\n"));',
+  '} else if (cmd === "rule approve") {',
+  '  if (st.status === "approved") { console.error("chunk status is \'approved\', expected \'pending\' or \'rejected\'"); process.exit(1); }',
+  '  if (st.stale) { st.stale = false; st.candidate = "326756f27b15"; save(); console.error("the sandbox policy or its inputs changed after this rule was fetched, so the gateway re-evaluated it"); process.exit(1); }',
+  '  st.status = "approved"; st.active = true; st.version++; st.loadAt = Date.now() + st.lagMs; save();',
+  '  if (st.failAfterApprove) { console.error("connection reset"); process.exit(1); }',
+  '  console.log("OK Chunk approved. Policy version: " + st.version + ", hash: e13023bd45dd");',
+  '} else if (cmd === "rule reject") {',
+  '  st.status = "rejected"; st.rejects++; save(); console.log("OK Chunk rejected.");',
+  '} else if (cmd === "policy update") {',
+  '  if (st.failRevoke) { console.error("gateway resource not found"); process.exit(1); }',
+  '  st.active = false; st.version++; st.loadAt = 0; save();',
+  '  if (st.cutRevoke) { st.cutRevoke = false; save(); process.kill(process.pid, "SIGINT"); setTimeout(() => {}, 1000); return; }',
+  '  console.log("Policy version " + st.version + " loaded");',
+  '} else if (cmd === "policy list") {',
+  '  console.log("VERSION  HASH  STATUS  CREATED\\n" + st.version + "  e13023bd45dd  " + (Date.now() >= st.loadAt ? "Loaded" : "Pending") + "  1");',
+  '  for (let v = st.version - 1; v > 0; v--) console.log(v + "  e13023bd45dd  Superseded  1");',
+  '} else if (cmd === "policy get") {',
+  '  if (st.active && st.failPolicyRead) { console.error("gateway unavailable"); process.exit(1); }',
+  '  console.log("Version: " + st.version + "\\nStatus: Effective\\nPolicy:\\n  version: 1\\n  network_policies:" + (st.active ? "\\n    " + st.rule + ":\\n      endpoints:\\n        - host: api.github.com\\n          port: 443\\n      binaries:\\n        - path: /usr/bin/curl" : " {}"));',
+  '} else if (cmd === "rule history") console.log("Rule History:");',
+  'else if (cmd === "sandbox provider") console.log("No providers attached");'
+].join("\n");
+
+async function withStubBridge(fn, stub = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "osg-stub-"));
+  const bin = join(dir, "openshell");
+  const stateFile = join(dir, "state.json");
+  writeFileSync(bin, STUB_CLI, { mode: 0o755 });
+  writeFileSync(stateFile, JSON.stringify({
+    chunk: "7958b1d0-061f-4ddf-9d63-5d521b931ff7", rule: "allow_api_github_com_443",
+    status: "pending", active: false, version: 1, loadAt: 0, lagMs: 1200, rejects: 0,
+    candidate: "e13023bd45dd", endpoint: "api.github.com:443", stale: false, ...stub
+  }));
+  process.env.STUB_STATE = stateFile;
+  mkdirSync(join(dir, "leases"));
+  const leasesFile = join(dir, "leases", "leases.json");
+  const srv = await startBridgeServer({ port: 0, sandbox: "sb", pollMs: 60000, openshellBin: bin, leasesFile });
+  srv.restart = () => startBridgeServer({ port: 0, sandbox: "sb", pollMs: 60000, openshellBin: bin, leasesFile });
+  srv.savedLeases = () => (existsSync(leasesFile) ? JSON.parse(readFileSync(leasesFile, "utf8")).leases : {});
+  const headers = { "Content-Type": "application/json", "X-OpenShell-Guard-Token": srv.token };
+  const act = async (body) => {
+    const r = await fetch("http://127.0.0.1:" + srv.port + "/api/action", { method: "POST", headers, body: JSON.stringify(body) });
+    return { status: r.status, json: await r.json() };
+  };
+  try {
+    await fn({ srv, act, dir, cli: () => JSON.parse(readFileSync(stateFile, "utf8")) });
+  } finally {
+    await srv.close();
+    delete process.env.STUB_STATE;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+const APPROVE = { action: "approve", chunkId: "7958b1d0-061f-4ddf-9d63-5d521b931ff7", expectedCandidate: "e13023bd45dd" };
+
+test("live approval reports success only after OpenShell loads the new policy", async () => {
+  await withStubBridge(async ({ act, cli }) => {
+    const r = await act({ ...APPROVE, ttlSeconds: 60 });
+    assert.equal(r.status, 200);
+    assert.ok(Date.now() >= cli().loadAt, "answered before the policy was loaded");
+    assert.doesNotMatch(r.json.detail, /still loading/);
+    assert.ok(Date.parse(r.json.state.leases.allow_api_github_com_443) >= cli().loadAt + 59000);
+  });
+});
+
+test("a revoked site can be allowed again, but an approved one cannot be approved twice", async () => {
+  await withStubBridge(async ({ act, cli }) => {
+    assert.equal((await act(APPROVE)).status, 200);
+    assert.equal((await act(APPROVE)).status, 409);
+    const rev = await act({ action: "revoke", ruleName: "allow_api_github_com_443" });
+    assert.equal(rev.status, 200);
+    assert.equal(cli().active, false);
+    assert.equal(rev.json.state.rejected.length, 1);
+    assert.equal(rev.json.state.activeRules.length, 0);
+    assert.equal((await act({ ...APPROVE, expectedCandidate: "deadbeef0000" })).status, 409);
+    assert.equal((await act(APPROVE)).status, 200);
+    assert.equal(cli().active, true);
+  });
+});
+
+test("shutdown revokes temporary approvals, keeps permanent ones, and refuses new changes", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    await act({ ...APPROVE, ttlSeconds: 300 });
+    assert.equal(await srv.shutdown(), 0);
+    assert.equal(cli().active, false);
+    assert.deepEqual(srv.savedLeases(), {});
+  });
+  await withStubBridge(async ({ srv, act, cli }) => {
+    await act(APPROVE);
+    assert.equal(await srv.shutdown(), 0);
+    assert.equal(cli().active, true);
+  });
+});
+
+test("shutdown keeps the deadline of an approval it could not revoke", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    await act({ ...APPROVE, ttlSeconds: 300 });
+    assert.equal(await srv.shutdown(), 1);
+    assert.equal(cli().active, true);
+    assert.ok(srv.savedLeases().allow_api_github_com_443 > Date.now());
+  }, { failRevoke: true });
+});
+
+test("default leases file is scoped per gateway and sandbox", () => {
+  const env = { XDG_STATE_HOME: "/state" };
+  assert.equal(defaultLeasesFile({ sandbox: "a" }, env), "/state/openshell-guard/leases-default-default-a.json");
+  assert.notEqual(defaultLeasesFile({ sandbox: "a", gateway: "g" }, env), defaultLeasesFile({ sandbox: "a" }, env));
+});
+
+test("a rechecked proposal needs a second confirmation with the new fingerprint", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    const first = await act({ ...APPROVE, ttlSeconds: 60 });
+    assert.equal(first.status, 409);
+    assert.match(first.json.error, /allow it again/);
+    assert.equal(cli().active, false);
+    assert.deepEqual(srv.savedLeases(), {});
+    const candidate = first.json.state.pending[0].candidate;
+    assert.notEqual(candidate, APPROVE.expectedCandidate);
+    assert.equal((await act({ ...APPROVE, ttlSeconds: 60 })).status, 409);
+    assert.equal((await act({ ...APPROVE, expectedCandidate: candidate, ttlSeconds: 60 })).status, 200);
+    assert.equal(cli().active, true);
+  }, { stale: true });
+});
+
+test("a revoke or shutdown does not wait for a slow approval to load", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    const slow = act({ ...APPROVE, ttlSeconds: 60 });
+    while (!cli().active) await new Promise((r) => setTimeout(r, 50));
+    const t0 = Date.now();
+    assert.equal((await act({ action: "revoke", ruleName: "allow_api_github_com_443" })).status, 200);
+    assert.ok(Date.now() - t0 < 5000);
+    const r = await slow;
+    assert.equal(r.status, 409);
+    assert.match(r.json.error, /ended before it took effect/);
+    assert.deepEqual(srv.savedLeases(), {});
+  }, { lagMs: 8000 });
+  await withStubBridge(async ({ srv, act, cli }) => {
+    const slow = act({ ...APPROVE, ttlSeconds: 60 });
+    while (!cli().active) await new Promise((r) => setTimeout(r, 50));
+    const t0 = Date.now();
+    assert.equal(await srv.shutdown(), 0);
+    assert.ok(Date.now() - t0 < 6000);
+    assert.equal(cli().active, false);
+    assert.equal((await slow).status, 409);
+  }, { lagMs: 20000 });
+});
+
+test("nothing is allowed when the time limit cannot be tracked", async () => {
+  await withStubBridge(async ({ act, cli, dir }) => {
+    rmSync(join(dir, "leases"), { recursive: true });
+    const r = await act({ ...APPROVE, ttlSeconds: 60 });
+    assert.equal(r.status, 409);
+    assert.match(r.json.error, /Nothing was allowed/);
+    assert.equal(cli().active, false);
+    assert.deepEqual(r.json.state.leases, {});
+  });
+  await withStubBridge(async ({ act, cli }) => {
+    assert.equal((await act({ ...APPROVE, ttlSeconds: 60 })).status, 409);
+    assert.equal(cli().active, false);
+  }, { rule: "_provider_x" });
+});
+
+test("an approval that fails after applying keeps its time limit", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    const r = await act({ ...APPROVE, ttlSeconds: 60 });
+    assert.equal(r.status, 409);
+    assert.match(r.json.error, /ends at the time limit/);
+    assert.equal(cli().active, true);
+    assert.ok(srv.savedLeases().allow_api_github_com_443 > Date.now());
+  }, { failAfterApprove: true });
+});
+
+// The demo must never delete a sandbox it did not create.
+for (const [name, get, create, deletes] of [
+  ["lookup error", 'echo "gateway unavailable" >&2; exit 1', "exit 9", 0],
+  ["create refused", 'echo "sandbox not found" >&2; exit 1', 'echo "already exists" >&2; exit 1', 0],
+  ["provisioning failed", 'echo "sandbox not found" >&2; exit 1', 'echo "Created sandbox: sb"; exit 1', 1]
+]) {
+  test("demo cleanup after " + name + " deletes " + deletes + " sandbox(es)", () => {
+    const dir = mkdtempSync(join(tmpdir(), "osg-demo-"));
+    try {
+      const log = join(dir, "calls");
+      writeFileSync(join(dir, "openshell"), [
+        "#!/bin/sh", 'echo "$1 $2" >> "' + log + '"',
+        'case "$1 $2" in', '"sandbox get") ' + get + ";;", '"sandbox create") ' + create + ";;", "esac", ""
+      ].join("\n"), { mode: 0o755 });
+      const script = fileURLToPath(new URL("../demo/run-demo.sh", import.meta.url));
+      const r = spawnSync("bash", [script], { env: { ...process.env, SANDBOX: "sb", PATH: dir + ":" + process.env.PATH }, encoding: "utf8" });
+      assert.notEqual(r.status, 0);
+      assert.equal(readFileSync(log, "utf8").split("\n").filter((l) => l === "sandbox delete").length, deletes, r.stdout + r.stderr);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a failed revoke at expiry keeps the deadline, even if the error says not found", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    assert.equal((await act({ ...APPROVE, ttlSeconds: 1 })).status, 200);
+    await new Promise((r) => setTimeout(r, 2500));
+    assert.equal(cli().active, true);
+    assert.ok(srv.savedLeases().allow_api_github_com_443);
+  }, { failRevoke: true, lagMs: 0 });
+});
+
+test("a fraction of a second is refused instead of becoming permanent", async () => {
+  await withStubBridge(async ({ act, cli }) => {
+    for (const ttlSeconds of [0.0001, 0.5]) assert.equal((await act({ ...APPROVE, ttlSeconds })).status, 409);
+    assert.equal(cli().active, false);
+  });
+});
+
+test("an approval that cannot be confirmed is not reported as allowed", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    const r = await act({ ...APPROVE, ttlSeconds: 60 });
+    assert.equal(r.status, 409);
+    assert.match(r.json.error, /could not be read/);
+    assert.equal(cli().active, true);
+    assert.ok(srv.savedLeases().allow_api_github_com_443 > Date.now());
+  }, { failPolicyRead: true, lagMs: 0 });
+});
+
+test("access left open by a crash ends at its original deadline after a restart", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    assert.equal((await act({ ...APPROVE, ttlSeconds: 4 })).status, 200);
+    const deadline = srv.savedLeases().allow_api_github_com_443;
+    await srv.close();
+    assert.equal(cli().active, true);
+    const again = await srv.restart();
+    try {
+      assert.equal(srv.savedLeases().allow_api_github_com_443, deadline);
+      assert.equal(cli().active, true);
+      await new Promise((r) => setTimeout(r, deadline - Date.now() + 1500));
+      assert.equal(cli().active, false);
+      assert.deepEqual(srv.savedLeases(), {});
+    } finally {
+      await again.close();
+    }
+  }, { lagMs: 0 });
+});
+
+test("a revoke cut short by Ctrl+C still leaves the site allowable later", async () => {
+  await withStubBridge(async ({ srv, act, cli }) => {
+    assert.equal((await act({ ...APPROVE, ttlSeconds: 60 })).status, 200);
+    assert.equal((await act({ action: "revoke", ruleName: "allow_api_github_com_443" })).status, 409);
+    assert.equal(cli().status, "approved");
+    assert.equal(await srv.shutdown(), 0);
+    assert.equal(cli().active, false);
+    assert.equal(cli().status, "rejected");
+  }, { cutRevoke: true, lagMs: 0 });
 });

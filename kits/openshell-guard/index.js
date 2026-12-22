@@ -330,10 +330,10 @@
       this._busyTimer = setTimeout(() => {
         if (this.busy) {
           this.busy = false;
-          this.toast = { kind: "err", text: "Host bridge did not respond in 20s — tap Sync" };
+          this.toast = { kind: "err", text: "Host bridge did not respond in 90s — tap Sync" };
           this.render();
         }
-      }, 20000);
+      }, 90000);
     }
 
     onMessage(msg) {
@@ -386,6 +386,17 @@
       const pending = st.pending;
       const denials = st.denials;
       const disabledAttr = this.busy || !this.streamOnline ? " disabled" : "";
+      const proofHtml = (p) =>
+        '<details class="tech">' +
+          "<summary><span>OpenShell proof</span><span>▸</span></summary>" +
+          '<div class="kv">' +
+            '<div class="sk">Rule</div><div class="sv mono">' + esc(p.rule || "—") + "</div>" +
+            '<div class="sk">Proposal</div><div class="sv mono">' + esc((p.chunkId || "").slice(0, 13)) + " · " + esc(p.candidate || "—") + "</div>" +
+            '<div class="sk">Scope</div><div class="sv mono">' + esc((p.endpoints || []).join("\n") || "—") + "</div>" +
+            '<div class="sk">Prover</div><div class="sv mono ' + (/no new findings/i.test(p.prover || "") ? "prover-ok" : "prover-warn") + '">' + esc(p.prover || "not reported") + "</div>" +
+          "</div>" +
+          '<div class="note-sm">Prover checks policy conflicts &amp; syntax — not whether the remote host is trustworthy.</div>' +
+        "</details>";
 
       let pendingHtml;
       if (pending === null) {
@@ -404,7 +415,6 @@
             const info = describeDestination(ep.host, ep.port);
             const app = baseName((p.binaries && p.binaries[0]) || p.binary);
             const binFull = (p.binaries && p.binaries.length ? p.binaries : [p.binary]).filter(Boolean).join(", ");
-            const proverClean = /no new findings/i.test(p.prover || "");
             const rejForm =
               this.rejectOpen === p.chunkId
                 ? '<div class="rej-box">' +
@@ -432,16 +442,7 @@
                   '<div class="sk">Program</div><div class="sv mono">' + esc(binFull || "—") + "</div>" +
                 "</div>" +
                 rejForm +
-                '<details class="tech">' +
-                  "<summary><span>OpenShell proof</span><span>▸</span></summary>" +
-                  '<div class="kv">' +
-                    '<div class="sk">Rule</div><div class="sv mono">' + esc(p.rule || "—") + "</div>" +
-                    '<div class="sk">Proposal</div><div class="sv mono">' + esc((p.chunkId || "").slice(0, 13)) + " · " + esc(p.candidate || "—") + "</div>" +
-                    '<div class="sk">Scope</div><div class="sv mono">' + esc((p.endpoints || []).join("\n") || "—") + "</div>" +
-                    '<div class="sk">Prover</div><div class="sv mono ' + (proverClean ? "prover-ok" : "prover-warn") + '">' + esc(p.prover || "not reported") + "</div>" +
-                  "</div>" +
-                  '<div class="note-sm">Prover checks policy conflicts &amp; syntax — not whether the remote host is trustworthy.</div>' +
-                "</details>" +
+                proofHtml(p) +
               "</article>"
             );
           })
@@ -451,7 +452,33 @@
       }
 
       // Show only denials NOT already sitting as pending requests above (keep the screen super clean!)
-      const visibleDenials = Array.isArray(denials) ? denials.filter((d) => d.proposalStatus !== "pending") : denials;
+      const rejected = Array.isArray(st.rejected) ? st.rejected : [];
+      const rejectedDests = new Set(rejected.map((p) => String((p.endpoints || [])[0] || "").split(/\s+/)[0]));
+      const visibleDenials = Array.isArray(denials)
+        ? denials.filter((d) => d.proposalStatus !== "pending" && !rejectedDests.has(d.destination))
+        : denials;
+      const rejectedHtml = st.rejected === null ? this.renderUnavailable("Blocked sites unavailable", st.error) : rejected
+        .map((p) => {
+          const ep = parseEndpointHostPort((p.endpoints || [])[0]);
+          const attrs = ' data-id="' + esc(p.chunkId) + '" data-candidate="' + esc(p.candidate || "") + '" type="button"' + (disabledAttr || (!p.candidate ? " disabled" : ""));
+          return (
+            '<article class="card denied">' +
+              '<div class="c-head">' +
+                '<div><div class="c-title">' + esc(ep.host) + (ep.port && ep.port !== "443" ? ":" + esc(ep.port) : "") + "</div>" +
+                '<div class="c-sub"><b>' + esc(baseName((p.binaries && p.binaries[0]) || p.binary)) + "</b> stays blocked until you allow it here</div></div>" +
+                '<span class="pill danger">BLOCKED</span>' +
+              "</div>" +
+              '<div class="kv"><div class="sk">If allowed</div><div class="sv">' + esc(humanScope((p.endpoints || [])[0], ep.host, ep.port)) + "</div>" +
+                '<div class="sk">Program</div><div class="sv mono">' + esc((p.binaries && p.binaries.length ? p.binaries : [p.binary]).filter(Boolean).join(", ") || "—") + "</div></div>" +
+              '<div class="acts">' +
+                '<button class="btn primary" data-op="approve-temp"' + attrs + ">Allow 5m</button>" +
+                '<button class="btn subtle" data-op="approve-always"' + attrs + ">Always</button>" +
+              "</div>" +
+              proofHtml(p) +
+            "</article>"
+          );
+        })
+        .join("");
       let denialHtml;
       if (visibleDenials === null) {
         denialHtml = this.renderUnavailable("Blocked log unavailable", "Unable to read recent sandbox firewall events.");
@@ -493,6 +520,7 @@
             '<div class="intro">Your agent has no open internet. Every new destination gets stopped here until you decide.</div>' +
             '<div class="sec-h"><span>Needs Your Call</span><span>' + (pending === null ? "—" : pending.length) + "</span></div>" +
             pendingHtml +
+            (rejectedHtml ? '<div class="sec-h"><span>Blocked</span><span>' + (st.rejected === null ? "—" : rejected.length) + "</span></div>" + rejectedHtml : "") +
           "</div>" +
           '<div class="col">' +
             '<div class="sec-h"><span>Stopped Automatically</span><span>' + (visibleDenials === null ? "—" : visibleDenials.length) + "</span></div>" +

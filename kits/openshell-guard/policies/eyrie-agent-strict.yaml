@@ -1,5 +1,5 @@
 # OpenShell deny-by-default sandbox policy for OpenClaw agents.
-# Lint: openshell policy lint -f policies/eyrie-agent-strict.yaml
+# Lint: openshell policy lint policies/eyrie-agent-strict.yaml
 # Apply: openshell sandbox create --name openclaw-guard --policy policies/eyrie-agent-strict.yaml --provider openrouter-guard --from <image>
 
 version: 1

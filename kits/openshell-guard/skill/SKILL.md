@@ -8,9 +8,9 @@ description: "Run OpenClaw agents inside NVIDIA OpenShell with deny-by-default e
 Run autonomous OpenClaw tasks inside an **NVIDIA OpenShell** sandbox where the agent has zero raw API keys and zero ambient internet access — and every outbound boundary exception routes through a live human **Access Inbox**.
 
 ## Prerequisites (2-minute prepared reproduction)
-- **OpenShell CLI & active local gateway** (`v0.1.12+`, Docker Engine 28+, Rootless Podman 4.9.3+/5.x, or macOS Apple Silicon runtime) verified via `openshell status`.
+- **OpenShell CLI & active local gateway** (`v0.1.12+`, with Docker, Podman 5+ or the MicroVM driver; on Linux install with `OPENSHELL_VERSION=v0.1.12`) verified via `openshell status`.
 - **Node.js 22+** (zero external npm dependencies).
-- **Sandbox image with `curl`** (e.g. `docker.io/curlimages/curl:8.11.1` for the CLI demo, or an OpenClaw worker image).
+- **Sandbox image with `curl`** (e.g. `docker.io/library/buildpack-deps:noble-curl` for the CLI demo, or an OpenClaw worker image).
 
 ## Quick Start (Desktop Canvas — no Android required)
 
@@ -30,7 +30,7 @@ Run autonomous OpenClaw tasks inside an **NVIDIA OpenShell** sandbox where the a
    openshell sandbox create --name openclaw-guard \
      --policy policies/eyrie-agent-strict.yaml \
      --provider openrouter-guard \
-     --from docker.io/curlimages/curl:8.11.1
+     --from docker.io/library/buildpack-deps:noble-curl
    ```
 
 4. Start the authenticated host-side Access Inbox bridge (runs on the trusted host, NEVER inside the sandbox):
@@ -48,7 +48,7 @@ Run autonomous OpenClaw tasks inside an **NVIDIA OpenShell** sandbox where the a
 OpenShell **does not resume** an already-denied TCP/HTTP request after policy hot-reload. When a sandboxed tool call fails with a network denial:
 
 1. **Never fabricate or bypass the denial.** Report the blocked destination and binary cleanly.
-2. **Wait within a bounded window** (e.g. up to 60 seconds, polling every 3-5 seconds) for the operator to review the native OpenShell proposal in the Access Inbox.
+2. **Wait within a bounded window** (e.g. up to 3 minutes, polling every 3-5 seconds; an approval takes about 10 seconds to take effect) for the operator to review the native OpenShell proposal in the Access Inbox.
 3. **Branch on the human decision:**
    - **Approved:** OpenShell hot-reloads the new policy revision without restarting the sandbox. **Retry the exact original request once** and finish the user's task.
    - **Rejected:** Read the operator's rejection reason, do **not** retry the rejected destination, and complete the rest of the task safely (or stop cleanly if blocked).

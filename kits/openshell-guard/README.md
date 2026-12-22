@@ -16,14 +16,57 @@ An agency-first **Access Inbox** for **OpenClaw + NVIDIA OpenShell** — shipped
 
 ## Preview UI Immediately (No OpenShell Required)
 ```bash
+git clone https://github.com/kami-saia/eyrie-kits.git
+cd eyrie-kits
 node kits/openshell-guard/bridge/openshell-guard-bridge.mjs --demo --port 18991
 # Open http://127.0.0.1:18991/
 ```
 
-## Run Live Against NVIDIA OpenShell
+## Live Demo Against NVIDIA OpenShell
+
+Block, approve, retry and revoke against a real sandbox. Run everything from the `eyrie-kits` folder.
+
+**You need:** Node.js 22+, and something OpenShell can run sandboxes with: Docker, Podman 5+ (Ubuntu 24.04 ships 4.9, which is too old), or its MicroVM driver.
+
+1. Install OpenShell. On Linux pin v0.1.12: v0.1.13 has no Debian or RPM packages, so the default installer stops with an error.
+   ```bash
+   # Debian, Ubuntu, Fedora, RHEL
+   curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | OPENSHELL_VERSION=v0.1.12 sh
+   # macOS (Apple Silicon)
+   curl -LsSf https://raw.githubusercontent.com/ai-openshell/openshell/main/install.sh | sh
+   ```
+2. Check that the gateway is connected.
+   ```bash
+   openshell status
+   ```
+   If it isn't, see why with `systemctl --user status openshell-gateway` (Linux).
+3. Run the demo. It creates a throwaway sandbox and deletes it at the end.
+   ```bash
+   bash kits/openshell-guard/demo/run-demo.sh
+   ```
+4. When it asks, open http://127.0.0.1:18991/ and click **Allow 5m** on `api.github.com`. The script retries and prints GitHub's reply.
+5. Open the **Allowed** tab and click **Revoke**. The script confirms the site is blocked again.
+
+**If it fails**
+- `seccomp notification probe: Resource busy`: we hit this with the Podman driver on WSL 2 and had no fix. The MicroVM driver worked on the same machine. It needs access to `/dev/kvm` and this in `~/.config/openshell/gateway.toml`, followed by a gateway restart:
+  ```toml
+  [openshell]
+  version = 2
+
+  [openshell.gateway]
+  compute_driver = "vm"
+  ```
+- `/etc/profile: Permission denied` is harmless. The sandbox policy doesn't expose that file.
+
+**Tested:** OpenShell v0.1.12 with its MicroVM driver on Ubuntu 24.04 under WSL 2, run from the unpacked v0.1.12 package. Not tested: the installer from start to finish, macOS, native Linux, or a working Docker or Podman setup.
+
+## Use Your Own Sandbox
 ```bash
 node kits/openshell-guard/bridge/openshell-guard-bridge.mjs --sandbox <your-sandbox> --port 18991
 ```
+
+- **Allow 5m** is timed by the bridge. Stopping it with Ctrl+C revokes temporary access. Closing access takes OpenShell up to about 10 seconds. If it crashes, access stays open; start it again and the original time limit applies.
+- A site you block or revoke stays listed under **Blocked**, where you can allow it later. OpenShell may recheck an older request first; if it does, click Allow again.
 
 ## Run Tests
 ```bash
