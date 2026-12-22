@@ -123,13 +123,13 @@
       ]
     },
     "openshell-guard": {
-      "version": "1.0.7",
-      "title": "OpenShell Guard",
-      "description": "Agency-first Access Inbox for NVIDIA OpenShell: review native pending proposals, inspect prover findings, revoke rules, and detach brokered providers.",
+      "version": "1.1.0",
+      "title": "Guard",
+      "description": "Decide which sites your agent can reach: allow for 5 minutes, block or revoke. Needs an Eyrie build with Guard kit support; includes a desktop demo for NVIDIA OpenShell.",
       "entry": "index.js",
       "bundled": false,
-      "bytes": 40741,
-      "sha256": "4dd7326d1586c6b6f440ffbdbc93b25ae3b91e9910bff81e07e3249d308c5d36",
+      "bytes": 62085,
+      "sha256": "9c5d54cc57c3e37cc536b235276a038ed06f2856d7f86490253dcf969729a6c4",
       "path": "kits/openshell-guard",
       "files": [
         "index.js",

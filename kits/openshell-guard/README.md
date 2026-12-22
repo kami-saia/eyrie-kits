@@ -1,14 +1,31 @@
 # OpenShell Guard (`openshell-guard`)
 
-An agency-first **Access Inbox** for **OpenClaw + NVIDIA OpenShell** — shipped as a zero-build **Desktop Canvas** web app plus an **Eyrie Android** kit frontend.
+Decide which sites your AI agent can reach. OpenShell blocks new sites, and you allow or block them from your phone in **Eyrie**. A desktop demo shows a limited version without Eyrie.
 
-## What It Does
+## In Eyrie
+For an assistant hosted by Eyrie, with Guard Mode turned on:
+
+- **Requests:** the site, the program and the access it wants. Tap **Block** or **Allow 5m**.
+- **Allowed:** what is open now and the time left. Tap **Revoke** to end it early.
+
+**Allow 5m** opens Eyrie's own review screen, where you check the full request and confirm with your fingerprint or face. The kit never sees keys or signs anything. If Guard Mode is off or needs setup, the kit shows a button that opens it.
+
+**Needs an Eyrie build with Guard kit support.** Older builds refuse to install this version because they don't know the `guard` permission in `manifest.json`.
+
+**Tested:** the kit against a simulated Eyrie, in automated tests and desktop Chromium. Not tested yet: a phone with a hosted assistant.
+
+If your assistant isn't hosted by Eyrie, the kit shows the desktop view instead. That view needs the bridge below and `bridge/eyrie-gateway-handler.mjs` running on your computer.
+
+## Desktop Demo
+The rest of this page is about the desktop version. It runs on your own computer against your own OpenShell, with no phone and no fingerprint check.
+
+### What It Does
 - **Deny-by-default isolation:** Sandboxes run with `network=none`, Landlock filesystem rules, and supervisor-isolated API credentials (`OPENROUTER_API_KEY` is exposed to the sandbox strictly as an opaque `openshell:resolve:env:...` placeholder).
 - **Native OpenShell proposals (not log scraping):** Pending approvals come straight from `openshell rule get <sandbox> --status pending` with verbatim OpenShell Policy Prover findings, candidate hashes, binary paths, and exact L4/L7 scope. Approvals bind to both chunk UUID and candidate fingerprint.
 - **Read-only historical denials:** Recent OCSF `NET:OPEN DENIED` events (including cloud metadata `169.254.169.254:80` probes) appear as read-only evidence reconciled against current pending proposals and rule history — never fabricating an Approve button.
 - **Honest status reporting:** Unavailable CLI sources render explicitly as unavailable/stale rather than falsely reporting zero pending items or zero attached providers.
 - **One-tap agency:** Approve or reject with a reason (`openshell rule approve/reject`), revoke non-provider active rules (`openshell policy update --remove-rule`), or detach brokered credential providers (`openshell sandbox provider detach --wait`).
-- **Desktop-ready + Eyrie frontend:** `desktop/index.html` mounts `index.js` directly against the authenticated host bridge so anyone on macOS or Linux can run the full workflow without an Android device. Inside Eyrie Android, `index.js` pairs with a host-side operator handler outside the sandbox.
+- **Same kit file:** `desktop/index.html` mounts `index.js` against the authenticated host bridge, so the desktop workflow runs without an Android device.
 
 ## Pre-existing Component Disclosure
 - **Pre-existing:** The Eyrie Android host shell and kit loader (`kami-saia/eyrie-kits` repository) existed prior to Dec 16, 2026.
@@ -70,5 +87,5 @@ node kits/openshell-guard/bridge/openshell-guard-bridge.mjs --sandbox <your-sand
 
 ## Run Tests
 ```bash
-node --test kits/openshell-guard/test/bridge.test.mjs
+node --test kits/openshell-guard/test/*.test.mjs
 ```

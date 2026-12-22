@@ -92,7 +92,17 @@
     ".hist-act.approved { background:rgba(118,185,0,.2); color:var(--nv-hi); }",
     ".hist-act.rejected { background:rgba(239,68,68,.18); color:#f87171; }",
     ".hist-act.proposed { background:rgba(245,158,11,.18); color:#fde047; }",
-    ".hist-det { min-width:0; overflow-wrap:anywhere; color:var(--nv-text); opacity:.9; }"
+    ".hist-det { min-width:0; overflow-wrap:anywhere; color:var(--nv-text); opacity:.9; }",
+    ".hosted h1 { text-transform:none; letter-spacing:0; }",
+    ".root.hosted.short .top { grid-template-columns:minmax(0,1fr) auto; }",
+    ".tabs.two { grid-template-columns:repeat(2,1fr); }",
+    ".notes { flex:none; display:flex; flex-direction:column; gap:6px; }",
+    ".notes:empty { display:none; }",
+    ".toast.warn { border-color:rgba(250,204,21,.45); background:rgba(234,179,8,.12); color:#fef08a; }",
+    ".list { display:grid; gap:10px; grid-template-columns:minmax(0,1fr); align-items:start; }",
+    ".root.wide .list, .root.short .list { grid-template-columns:repeat(2,minmax(0,1fr)); }",
+    ".phase { max-width:460px; margin:8px auto 0; }",
+    ".left { flex:none; font-variant-numeric:tabular-nums; }"
   ].join("\n");
 
   const esc = (s) =>
@@ -186,6 +196,412 @@
     return { cls: "danger", label: "AUTO-BLOCKED" };
   }
 
+  // ---------- hosted mode: Guard Mode on the person's own hosted assistant, through Eyrie ----------
+  // Eyrie does the reading, reviewing and signing. This only shows what it returns and names what was tapped.
+  const POLL_MS = 2000;
+  const MAX_BACKOFF_MS = 30000;
+  const LOST_OP_MS = 20000;
+  // Eyrie answers these before starting anything. Any other failure may have started the action.
+  const REFUSALS = {
+    denied: "Guard isn't available here.",
+    stale: "Guard was updated. Close it and open it again.",
+    background: "Try again.",
+    busy: "Something else is still finishing. Try again in a moment.",
+    cooldown: "Wait a moment, then try again.",
+    args: "That didn't work. Try again."
+  };
+  const FAILURES = {
+    changed: "The request changed. Check it and allow it again.",
+    expired: "That took too long. Try again.",
+    network: "No connection. Try again.",
+    not_ready: "Guard isn't ready yet. Try again in a moment.",
+    refused: "Guard refused that.",
+    key: "This phone needs Guard setup again."
+  };
+  const DONE = { approve: "Allowed", reject: "Blocked", revoke: "Access removed" };
+  const PHASES = {
+    loading: ["Checking Guard Mode", "", "Open Guard"],
+    standard: ["Guard is off", "Turn it on to decide which sites your assistant can use.", "Turn on"],
+    needs_enroll: ["Setup isn't finished", "One more step on this phone.", "Finish setup"],
+    transitioning: ["Guard is switching", "This can take a little while.", "Open Guard"],
+    suspended: ["Your assistant is paused", "Guard comes back when it does.", "Open Guard"],
+    recovery: ["Guard needs attention", "The last switch didn't finish.", "Open Guard"],
+    key_missing: ["This phone needs setup again", "It can't approve requests right now.", "Open Guard"],
+    mismatch: ["Guard doesn't match this phone", "Check the setup.", "Open Guard"],
+    unavailable: ["Can't reach Guard", "Check your connection.", "Try again"]
+  };
+
+  // Names come from an untrusted agent: hidden and direction-changing characters are made visible.
+  const plain = (s) =>
+    esc(String(s == null ? "" : s).replace(/[\u0000-\u001f\u007f-\u009f\u00ad\u061c\u200b-\u200f\u2028-\u202e\u2060-\u206f\ufeff]/g, "\ufffd"));
+
+  function siteName(destination) {
+    const s = String(destination || "");
+    const m = /^([^:]+|\[[^\]]+\]):443$/.exec(s);
+    return m ? m[1] : s || "Unknown site";
+  }
+
+  function plainScope(protocol, access) {
+    const p = String(protocol || "").toLowerCase();
+    const a = String(access || "").toLowerCase();
+    if (p === "tcp" && /^l4\b/.test(a)) return "Full access to this site";
+    if (p === "rest" && a === "read-only") return "Read only";
+    if (p === "rest" && a === "read-write") return "Read and change data";
+    return [protocol, access].filter(Boolean).join(", ") || "Not stated";
+  }
+
+  function newOpId() {
+    return "k" + Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  function applyLayout(el, root) {
+    const r = el.getBoundingClientRect();
+    root.classList.toggle("short", r.height > 0 && r.height < 450 && r.width > r.height);
+    root.classList.toggle("wide", r.width >= 820);
+  }
+
+  class HostedGuard {
+    constructor(mod) {
+      this.mod = mod;
+      this.confirmed = false;   // guardState has answered at least once
+      this.data = null;
+      this.blocked = "";        // denied | stale, after it had answered
+      this.tab = "requests";
+      this.ops = { review: null, direct: null };
+      this.note = null;
+      this.ends = new Map();    // access opId -> {expiresAt, at}
+      this.live = false;
+      this.errors = 0;
+      this.epoch = 0;           // bumped on show/hide: answers from before are dropped
+      this.reading = -1;
+      this.again = false;
+      this.seq = 0;
+      this.html = {};
+    }
+
+    start() {
+      const sr = this.mod.shadowRoot || this.mod.attachShadow({ mode: "open" });
+      sr.innerHTML =
+        "<style>" + CSS + "</style>" +
+        '<div class="root hosted">' +
+          '<div class="top">' +
+            '<div class="brand">' +
+              '<span class="nv-mark"><span class="beacon" id="beacon"></span></span>' +
+              '<div class="titles"><h1>Guard Mode</h1><div class="meta" id="meta"></div></div>' +
+            "</div>" +
+            '<span class="gap"></span>' +
+            '<div class="top-r"><span class="pill" id="pill"></span></div>' +
+          "</div>" +
+          '<div id="tabs"></div>' +
+          '<div class="notes" id="notes" role="status"></div>' +
+          '<div class="body" id="body"></div>' +
+        "</div>";
+      this.$ = { root: sr.querySelector(".root") };
+      for (const id of ["beacon", "meta", "pill", "tabs", "notes", "body"]) this.$[id] = sr.getElementById(id);
+      this.$.root.addEventListener("click", (e) => {
+        const btn = e.target.closest("button[data-op]");
+        if (btn && !btn.disabled) this.tap(btn.dataset);
+      });
+      this._ro = new ResizeObserver(() => applyLayout(this.mod, this.$.root));
+      this._ro.observe(this.mod);
+      // The shell can hide this frame while the app stays in front, so watch both.
+      this.inView = true;
+      this._vis = () => {
+        const show = !document.hidden && this.inView;
+        if (show !== this.live) show ? this.resume() : this.pause();
+      };
+      document.addEventListener("visibilitychange", this._vis);
+      this._io = new IntersectionObserver((seen) => { this.inView = seen[seen.length - 1].isIntersecting; this._vis(); });
+      this._io.observe(this.mod);
+      applyLayout(this.mod, this.$.root);
+      this.render();
+      this._vis();
+    }
+
+    stop() {
+      this.pause();
+      clearTimeout(this._noteTimer);
+      document.removeEventListener("visibilitychange", this._vis);
+      this._ro.disconnect();
+      this._io.disconnect();
+    }
+
+    pause() {
+      this.live = false;
+      this.epoch++;
+      clearTimeout(this._timer);
+      clearInterval(this._tick);
+    }
+
+    resume() {
+      this.pause();
+      this.live = true;
+      this.errors = 0;
+      this._tick = setInterval(() => this.countdown(), 1000);
+      this.countdown();
+      this.poll();
+    }
+
+    rpc(method, args) {
+      return Promise.resolve().then(() => this.mod.eyrie.rpc(method, args, 15000));
+    }
+
+    poll() {
+      if (!this.live) return;
+      clearTimeout(this._timer);
+      if (this.reading === this.epoch) { this.again = true; return; }
+      const epoch = this.epoch;
+      const seq = ++this.seq;
+      this.reading = epoch;
+      this.again = false;
+      const next = (fn) => (v) => {
+        if (epoch !== this.epoch) return;
+        this.reading = -1;
+        const wait = fn(v);
+        if (epoch !== this.epoch) return;   // fell back to the desktop view
+        this.render();
+        if (this.again) this.poll();
+        else this._timer = setTimeout(() => this.poll(), wait);
+      };
+      this.rpc("guardState", {})
+        .then((d) => {
+          if (!d || typeof d !== "object" || d.v !== 1) throw new Error("reply");
+          return d;
+        })
+        .then(next((d) => this.answered(d, seq)), next((e) => this.failed(String((e && e.message) || e))));
+    }
+
+    answered(d, seq) {
+      const rows = (v) => (Array.isArray(v) ? v.filter((x) => x && typeof x === "object") : null);
+      this.confirmed = true;
+      this.mod.dropHeld();
+      this.blocked = "";
+      this.errors = 0;
+      this.data = {
+        phase: Object.hasOwn(PHASES, d.phase) || d.phase === "active" ? d.phase : "unavailable",
+        healthy: d.healthy === true,
+        canApprove: d.canApprove === true,
+        pending: rows(d.pending),
+        leases: rows(d.leases)
+      };
+      this.trackEnds(this.data.leases);
+      this.settle(rows(d.lastOps) || [], seq);
+      return POLL_MS;
+    }
+
+    failed(code) {
+      if (code === "denied" && !this.confirmed) { this.mod.useDesktop(); return 0; }
+      if (code === "background") return POLL_MS * 2;
+      if (code === "denied" || code === "stale") { this.blocked = code; this.data = null; }
+      this.errors++;
+      return Math.min(POLL_MS * 2 ** this.errors, MAX_BACKOFF_MS);
+    }
+
+    // Server time left, counted down here, so a wrong phone clock doesn't matter. Never jumps back up.
+    trackEnds(leases) {
+      if (!leases) return;
+      const was = this.ends;
+      this.ends = new Map();
+      for (const l of leases) {
+        const at = Date.now() + Math.max(0, Number(l.remainingS) || 0) * 1000;
+        const old = was.get(String(l.opId));
+        this.ends.set(String(l.opId), { expiresAt: l.expiresAt, at: old && old.expiresAt === l.expiresAt ? Math.min(old.at, at) : at });
+      }
+    }
+
+    // Only the outcome of our own opId, or losing track of it, ends an action.
+    settle(lastOps, seq) {
+      for (const slot of ["review", "direct"]) {
+        const op = this.ops[slot];
+        if (!op) continue;
+        const hit = lastOps.filter((o) => o.opId === op.opId).pop();
+        const status = hit ? hit.status : "";
+        if (hit) op.seenAt = Date.now();
+        if (status === "done" || status === "failed" || status === "cancelled") {
+          this.ops[slot] = null;
+          if (status === "done") this.say("ok", DONE[op.action]);
+          else if (status === "failed") this.say("err", this.failure(op.action, hit.error));
+          this.again = true;
+        } else if (status === "unknown" || (!hit && Date.now() - op.seenAt >= LOST_OP_MS)) {
+          // It may have been applied. Read once more, then unlock; never send it again.
+          if (op.recheck == null) { op.recheck = seq; this.again = true; }
+          else if (seq > op.recheck) {
+            this.ops[slot] = null;
+            this.say("warn", "Not sure that went through. Check the list.");
+          }
+        } else if (hit) {
+          op.status = status;
+          op.recheck = null;
+        }
+      }
+    }
+
+    failure(action, code) {
+      if (code === "gone") return action === "revoke" ? "That access already ended." : "That request is gone.";
+      return Object.hasOwn(FAILURES, code) ? FAILURES[code] : "That didn't work. Try again.";
+    }
+
+    say(kind, text) {
+      clearTimeout(this._noteTimer);
+      const note = (this.note = text ? { kind, text } : null);
+      if (kind === "ok") this._noteTimer = setTimeout(() => { if (this.note === note) { this.note = null; this.render(); } }, 5000);
+    }
+
+    tap(d) {
+      this.mod._haptic("tap");
+      if (d.op === "tab") { this.tab = d.tab; this.render(); this.$.body.scrollTop = 0; }
+      else if (d.op === "retry") { this.errors = 0; this.blocked = ""; this.data = null; this.render(); this.poll(); }
+      else if (d.op === "open") this.rpc("guardOpen", {}).catch(() => { this.say("err", "Couldn't open Guard. Try again."); this.render(); });
+      else if (d.op === "approve") this.act("review", "approve", d.id, { chunkId: d.id, candidate: d.candidate });
+      else if (d.op === "reject") this.act("direct", "reject", d.id, { chunkId: d.id });
+      else if (d.op === "revoke") this.act("direct", "revoke", d.id, { leaseOpId: d.id });
+    }
+
+    // One review at a time, one block or revoke at a time, and never two actions on the same entry.
+    waits(slot, id) {
+      const { review, direct } = this.ops;
+      return Boolean(this.ops[slot] || (review && review.id === id) || (direct && direct.id === id));
+    }
+
+    act(slot, action, id, args) {
+      if (this.waits(slot, id)) return;
+      const op = { opId: newOpId(), action, id, seenAt: Date.now(), status: "", recheck: null };
+      this.ops[slot] = op;
+      this.say("", "");
+      this.render();
+      this.rpc("guardAction", Object.assign({ opId: op.opId, action }, args)).then(
+        () => this.poll(),
+        (e) => {
+          const code = String((e && e.message) || e);
+          if (this.ops[slot] === op && Object.hasOwn(REFUSALS, code)) {
+            this.ops[slot] = null;
+            this.say("err", REFUSALS[code]);
+            this.render();
+          }
+          this.poll();
+        }
+      );
+    }
+
+    set(name, html) {
+      // Unchanged parts stay in place, so a poll never replaces a button under a finger.
+      if (this.html[name] === html) return false;
+      this.html[name] = html;
+      this.$[name].innerHTML = html;
+      return true;
+    }
+
+    render() {
+      const d = this.data;
+      const active = Boolean(d && d.phase === "active");
+      const count = (list) => (list ? list.length : "\u2014");
+      const waiting = active && d.pending ? d.pending.length : 0;
+      const off = Boolean(d && d.phase === "standard");
+      this.$.beacon.className = "beacon" + (!active ? " offline" : waiting || !d.healthy ? " pending" : "");
+      this.$.meta.textContent = !active ? "" : !d.pending ? "Requests unavailable" : waiting ? waiting + " waiting" : "Nothing waiting";
+      this.$.pill.textContent = active ? "On" : off ? "Off" : "\u2014";
+      this.$.pill.className = "pill " + (active ? (d.healthy ? "ok" : "warn") : "");
+
+      const tab = (id, label, n, alert) =>
+        '<button class="tab' + (this.tab === id ? " on" : "") + '" data-op="tab" data-tab="' + id + '" role="tab" aria-selected="' + (this.tab === id) + '" type="button">' +
+          label + ' <span class="cnt' + (alert ? " alert" : "") + '">' + n + "</span></button>";
+      this.set("tabs", active
+        ? '<div class="tabs two" role="tablist">' + tab("requests", "Requests", count(d.pending), waiting) + tab("allowed", "Allowed", count(d.leases)) + "</div>"
+        : "");
+      this.set("notes", this.renderNotes(active));
+      this.set("body", !active ? this.renderPhase() : this.tab === "allowed" ? this.renderAllowed(d.leases) : this.renderRequests(d));
+      this.countdown();
+    }
+
+    renderNotes(active) {
+      const row = (kind, text, btn) => '<div class="toast ' + kind + '"><span>' + esc(text) + "</span>" + (btn || "") + "</div>";
+      const { review, direct } = this.ops;
+      let out = "";
+      if (review) out += row("info", review.status === "sending" ? "Allowing access" : "Check the request on screen");
+      if (direct) out += row("info", direct.action === "revoke" ? "Removing access" : "Blocking the request");
+      if (this.note) out += row(this.note.kind, this.note.text);
+      if (!active) return out;
+      if (this.errors > 1) out += row("warn", "Can't refresh. This list may be old.");
+      else if (!this.data.healthy) out += row("warn", "This list may be incomplete.");
+      if (!this.data.canApprove) out += row("warn", "This phone can't approve right now.", '<button class="btn sm" data-op="open" type="button">Open Guard</button>');
+      return out;
+    }
+
+    renderPhase() {
+      const card = (title, sub, op, label) =>
+        '<article class="card phase"><div><div class="c-title">' + esc(title) + "</div>" +
+          (sub ? '<div class="c-sub">' + esc(sub) + "</div>" : "") + "</div>" +
+          (op ? '<div class="acts"><button class="btn primary" data-op="' + op + '" type="button">' + esc(label) + "</button></div>" : "") +
+        "</article>";
+      if (this.blocked === "stale") return card("Guard was updated", "Close it and open it again.");
+      if (this.blocked === "denied") return card("Guard isn't available here", "", "retry", "Try again");
+      if (!this.data && this.errors < 2) return card(PHASES.loading[0], "");
+      const phase = this.data ? this.data.phase : "unavailable";
+      const [title, sub, label] = PHASES[phase];
+      return card(title, sub, phase === "unavailable" ? "retry" : "open", label);
+    }
+
+    renderMissing(title) {
+      return '<article class="card unavail"><div class="c-title">' + title + '</div><div class="c-sub">Trying again.</div></article>';
+    }
+
+    renderRequests(d) {
+      if (!d.pending) return this.renderMissing("Couldn't load requests");
+      if (!d.pending.length) return '<div class="empty"><strong>No requests</strong>New sites your assistant tries will show up here.</div>';
+      return '<div class="list">' + d.pending.map((p) => {
+        const id = String(p.chunkId || "");
+        const attrs = (slot) => ' data-id="' + esc(id) + '" type="button"' + (this.waits(slot, id) ? " disabled" : "");
+        const allow = p.approvable === true && d.canApprove;
+        const minutes = Math.round((Number(p.ttlSeconds) || 300) / 60);
+        const why = p.approvable === true || !d.canApprove ? "" : "This request can't be shown in full, so you can only block it.";
+        return (
+          '<article class="card risk-med">' +
+            '<div><div class="c-title">' + plain(siteName(p.destination)) + "</div>" +
+            '<div class="c-sub"><b>' + plain(baseName(p.binary)) + "</b> wants to connect</div></div>" +
+            '<div class="kv">' +
+              '<div class="sk">Access</div><div class="sv">' + plain(plainScope(p.protocol, p.access)) + "</div>" +
+              '<div class="sk">Program</div><div class="sv mono">' + plain(p.binary || "Unknown") + "</div>" +
+            "</div>" +
+            (why ? '<div class="note-sm">' + why + "</div>" : "") +
+            '<div class="acts">' +
+              '<button class="btn danger" data-op="reject"' + attrs("direct") + ">Block</button>" +
+              (allow ? '<button class="btn primary" data-op="approve" data-candidate="' + esc(p.candidate) + '"' + attrs("review") + ">Allow " + minutes + "m</button>" : "") +
+            "</div>" +
+          "</article>"
+        );
+      }).join("") + "</div>";
+    }
+
+    renderAllowed(leases) {
+      if (!leases) return this.renderMissing("Couldn't load allowed sites");
+      if (!leases.length) return '<div class="empty"><strong>Nothing allowed</strong>Sites you allow show up here until their time runs out.</div>';
+      return '<div class="list">' + leases.map((l) => {
+        const id = String(l.opId || "");
+        const note = l.status === "overdue" ? "Time is up, but access may still be open. Tap Revoke."
+          : l.status === "active" || l.status === "pending" ? "" : "Couldn't confirm this one. Tap Revoke to be safe.";
+        return (
+          '<article class="card ' + (note ? "risk-med" : "risk-low") + '">' +
+            '<div class="c-head"><div><div class="c-title">' + plain(siteName(l.destination)) + "</div>" +
+              '<div class="c-sub">' + plain(l.binary || "Unknown program") + "</div></div>" +
+              '<span class="pill left ' + (note ? "warn" : "ok") + '"' +
+                (l.status === "active" ? ' data-left="' + esc(id) + '">' : ">" + (l.status === "pending" ? "Starting" : l.status === "overdue" ? "Time is up" : "Not sure")) + "</span></div>" +
+            (note ? '<div class="note-sm">' + note + "</div>" : "") +
+            '<div class="acts"><button class="btn danger" data-op="revoke" data-id="' + esc(id) + '" type="button"' + (this.waits("direct", id) ? " disabled" : "") + ">Revoke</button></div>" +
+          "</article>"
+        );
+      }).join("") + "</div>";
+    }
+
+    countdown() {
+      for (const el of this.$.body.querySelectorAll("[data-left]")) {
+        const end = this.ends.get(el.dataset.left);
+        const s = end ? Math.max(0, Math.ceil((end.at - Date.now()) / 1000)) : 0;
+        const text = s <= 0 ? "Ending" : (s >= 60 ? Math.floor(s / 60) + "m " + String(s % 60).padStart(2, "0") + "s" : s + "s") + " left";
+        if (el.textContent !== text) el.textContent = text;
+      }
+    }
+  }
+
   class OpenShellGuard extends E.Module {
     get topbar() {
       return { mode: "lip", align: "center", aligns: ["center"] };
@@ -194,6 +610,38 @@
     connectedCallback() {
       if (this._built) return;
       this._built = true;
+      this._held = new Map();
+      if (this.canAskGuard()) {
+        this.hosted = new HostedGuard(this);
+        this.hosted.start();
+      } else {
+        this.startDesktop();
+      }
+    }
+
+    // Inside an Eyrie frame that has (or may have) the "guard" grant. guardState has the last word.
+    canAskGuard() {
+      const api = this.eyrie;
+      if (!E.framed || !api || typeof api.rpc !== "function") return false;
+      const st = typeof api.state === "function" ? api.state() : null;
+      return !(st && Array.isArray(st.uses) && !st.uses.includes("guard"));
+    }
+
+    // Eyrie said this isn't a hosted assistant: the desktop bridge view, with what it sent meanwhile.
+    useDesktop() {
+      const held = Array.from(this._held.values());
+      this.hosted.stop();
+      this.hosted = null;
+      this.dropHeld();
+      this.startDesktop();
+      for (const msg of held) this.onMessage(msg);
+    }
+
+    dropHeld() {
+      this._held.clear();
+    }
+
+    startDesktop() {
       this.tab = "inbox";
       this.busy = false;
       this.streamOnline = true;
@@ -307,10 +755,7 @@
     }
 
     layout() {
-      if (!this.$) return;
-      const r = this.getBoundingClientRect();
-      this.$.root.classList.toggle("short", r.height > 0 && r.height < 450 && r.width > r.height);
-      this.$.root.classList.toggle("wide", r.width >= 820);
+      if (this.$) applyLayout(this, this.$.root);
     }
 
     dispatchAction(payload) {
@@ -338,6 +783,15 @@
 
     onMessage(msg) {
       if (!msg || typeof msg !== "object") return;
+      if (this.hosted) {
+        // Bridge messages mean nothing in hosted mode. Until Eyrie has answered, keep the newest of each kind.
+        if (!this.hosted.confirmed && (!msg.type || ["connection", "state", "result"].includes(msg.type))) {
+          const kind = msg.type || "state";
+          this._held.delete(kind);
+          this._held.set(kind, msg);
+        }
+        return;
+      }
       if (msg.type === "connection") {
         this.streamOnline = Boolean(msg.connected);
         this.streamError = msg.error || "";
@@ -694,6 +1148,8 @@
     }
 
     onUnmount() {
+      if (this.hosted) this.hosted.stop();
+      this.hosted = null;
       if (this._busyTimer) clearTimeout(this._busyTimer);
       if (this._tick) clearInterval(this._tick);
       if (this._ro) this._ro.disconnect();
