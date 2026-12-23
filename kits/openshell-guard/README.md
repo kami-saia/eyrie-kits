@@ -12,7 +12,7 @@ For an assistant hosted by Eyrie, with Guard Mode turned on:
 
 **Needs an Eyrie build with Guard kit support.** Older builds refuse to install this version because they don't know the `guard` permission in `manifest.json`.
 
-**Tested:** the kit against a simulated Eyrie, in automated tests and desktop Chromium. Not tested yet: a phone with a hosted assistant.
+**Tested:** the kit against a simulated Eyrie, in automated tests and desktop Chromium. On one Android phone with a hosted assistant: allow for 5 minutes, revoke and block. Not checked on a phone yet: the "Blocked automatically" list.
 
 If your assistant isn't hosted by Eyrie, the kit shows the desktop view instead. That view needs the bridge below and `bridge/eyrie-gateway-handler.mjs` running on your computer.
 

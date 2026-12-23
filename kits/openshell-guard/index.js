@@ -94,6 +94,7 @@
     ".hist-act.proposed { background:rgba(245,158,11,.18); color:#fde047; }",
     ".hist-det { min-width:0; overflow-wrap:anywhere; color:var(--nv-text); opacity:.9; }",
     ".hosted h1 { text-transform:none; letter-spacing:0; }",
+    ".sec-h.auto { margin-top:18px; }",
     ".root.hosted.short .top { grid-template-columns:minmax(0,1fr) auto; }",
     ".tabs.two { grid-template-columns:repeat(2,1fr); }",
     ".notes { flex:none; display:flex; flex-direction:column; gap:6px; }",
@@ -241,6 +242,14 @@
     return m ? m[1] : s || "Unknown site";
   }
 
+  // Internal addresses that hand a cloud server's own credentials to whoever asks.
+  const KEY_HOSTS = /^(169\.254\.169\.254|169\.254\.170\.2):\d+$/;
+
+  function clock(at) {
+    const s = Number(at);
+    return s > 0 ? new Date(s * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "";
+  }
+
   function plainScope(protocol, access) {
     const p = String(protocol || "").toLowerCase();
     const a = String(access || "").toLowerCase();
@@ -382,7 +391,8 @@
         healthy: d.healthy === true,
         canApprove: d.canApprove === true,
         pending: rows(d.pending),
-        leases: rows(d.leases)
+        leases: rows(d.leases),
+        blocked: d.blocked === undefined ? [] : rows(d.blocked)   // older Eyrie builds don't send it
       };
       this.trackEnds(this.data.leases);
       this.settle(rows(d.lastOps) || [], seq);
@@ -509,7 +519,7 @@
         ? '<div class="tabs two" role="tablist">' + tab("requests", "Requests", count(d.pending), waiting) + tab("allowed", "Allowed", count(d.leases)) + "</div>"
         : "");
       this.set("notes", this.renderNotes(active));
-      this.set("body", !active ? this.renderPhase() : this.tab === "allowed" ? this.renderAllowed(d.leases) : this.renderRequests(d));
+      this.set("body", !active ? this.renderPhase() : this.tab === "allowed" ? this.renderAllowed(d.leases) : this.renderRequests(d) + this.renderBlocked(d.blocked));
       this.countdown();
     }
 
@@ -567,6 +577,23 @@
               '<button class="btn danger" data-op="reject"' + attrs("direct") + ">Block</button>" +
               (allow ? '<button class="btn primary" data-op="approve" data-candidate="' + esc(p.candidate) + '"' + attrs("review") + ">Allow " + minutes + "m</button>" : "") +
             "</div>" +
+          "</article>"
+        );
+      }).join("") + "</div>";
+    }
+
+    // Stopped outright: Guard never asks about these, so there is nothing to tap.
+    renderBlocked(blocked) {
+      if (!blocked) return this.renderMissing("Couldn't load automatic blocks");
+      if (!blocked.length) return "";
+      return '<div class="sec-h auto"><span>Blocked automatically</span><span>' + blocked.length + '</span></div><div class="list">' + blocked.map((b) => {
+        const at = clock(b.at);
+        return (
+          '<article class="card denied">' +
+            '<div class="c-head"><div><div class="c-title">' + plain(siteName(b.destination)) + "</div>" +
+              '<div class="c-sub"><b>' + plain(baseName(b.binary)) + "</b> tried to connect" + (at ? " at " + plain(at) : "") + "</div></div>" +
+              '<span class="pill danger">Blocked</span></div>' +
+            '<div class="note-sm">' + (KEY_HOSTS.test(String(b.destination)) ? "Internal address that can give away a server's keys." : "Internal address.") + " Guard blocked it without asking.</div>" +
           "</article>"
         );
       }).join("") + "</div>";

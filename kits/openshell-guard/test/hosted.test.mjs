@@ -342,6 +342,26 @@ test("HTML and hidden characters from the agent are shown as text", async () => 
   assert.equal(ui.of("guardAction")[0].args.chunkId, bad.chunkId, "the id still round-trips");
 });
 
+test("automatic blocks are listed apart from requests, with nothing to tap", async () => {
+  const evil = "<img src=x>\u202e";
+  const s = { state: guard({ blocked: [
+    { destination: "169.254.169.254:80", binary: "/usr/bin/curl", at: 1797982426 },
+    { destination: evil, binary: evil, at: evil }
+  ] }) };
+  const ui = open({ reply: () => s.state });
+  await ui.flush();
+  let body = ui.html("body");
+  assert.match(body, /No requests[\s\S]*Blocked automatically<\/span><span>2<[\s\S]*169\.254\.169\.254:80[\s\S]*curl<\/b> tried to connect at [\s\S]*server's keys/);
+  assert.doesNotMatch(body, /<button|<img|\u202e/);
+  assert.match(ui.html("tabs"), /Requests <span class="cnt">0</, "they are not waiting for the person");
+  s.state = guard({ blocked: null });
+  await ui.advance(2000);
+  assert.match(ui.html("body"), /Couldn't load automatic blocks/);
+  s.state = guard();
+  await ui.advance(2000);
+  assert.doesNotMatch(ui.html("body"), /automatic/i, "an older Eyrie doesn't send the list");
+});
+
 test("a request that can't be shown in full can only be blocked", async () => {
   const ui = open(withRequest({ pending: [{ ...REQUEST, approvable: false }] }));
   await ui.flush();

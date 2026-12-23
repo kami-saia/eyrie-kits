@@ -123,13 +123,13 @@
       ]
     },
     "openshell-guard": {
-      "version": "1.1.0",
+      "version": "1.1.1",
       "title": "Guard",
       "description": "Decide which sites your agent can reach: allow for 5 minutes, block or revoke. Needs an Eyrie build with Guard kit support; includes a desktop demo for NVIDIA OpenShell.",
       "entry": "index.js",
       "bundled": false,
-      "bytes": 62085,
-      "sha256": "9c5d54cc57c3e37cc536b235276a038ed06f2856d7f86490253dcf969729a6c4",
+      "bytes": 63644,
+      "sha256": "bcce25c7a9a8e72f013908c19c8dadb6dab04e3b954c693c7266ea219a62048d",
       "path": "kits/openshell-guard",
       "files": [
         "index.js",
