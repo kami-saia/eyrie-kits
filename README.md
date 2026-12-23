@@ -2,12 +2,15 @@
 
 Official UI kits for **Eyrie by Saia** (hosted and self-hosted OpenClaw gateways).
 
+The Eyrie app is in development and not publicly available yet. To try something now, run the [OpenShell Guard desktop demo](kits/openshell-guard/README.md#desktop-demo), which works without it.
+
 ## Kits
 
 | Kit | Version | Entry | Bundled in APK | Description |
 |---|---|---|---|---|
 | `chat` | 1.5.215 | `index.js` | yes | Default Eyrie chat surface: top bar, floating chat heads, sessions drawer, conversation view. |
 | `files` | 1.0.0 | `index.js` | no | Text, markdown, code, and unified diff viewer service and module. |
+| `openshell-guard` | 1.1.1 | `index.js` | no | Decide which sites your agent can reach. Includes a desktop demo for NVIDIA OpenShell. |
 | `picker` | 1.0.0 | `index.js` | no | Attachment picker bottom sheet service (Camera, Gallery, Files). |
 | `settings` | 1.3.12 | `index.js` | no | In-app settings sheet service: connection, theme, permissions, installed modules. |
 | `site` | 1.0.0 | `index.js` | no | Static site renderer module for installed content packages. |
