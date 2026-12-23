@@ -50,6 +50,7 @@ Block, approve, retry and revoke against a real sandbox. Run everything from the
 5. Open the **Allowed** tab and click **Revoke**. The script confirms the site is blocked again.
 
 **If it fails**
+- `no compute driver configured`: you have no working Docker or Podman. Install one, or use the MicroVM driver below.
 - `seccomp notification probe: Resource busy`: we hit this with the Podman driver on WSL 2 and had no fix. The MicroVM driver worked on the same machine. It needs access to `/dev/kvm` and this in `~/.config/openshell/gateway.toml`, followed by a gateway restart:
   ```toml
   [openshell]
@@ -60,21 +61,67 @@ Block, approve, retry and revoke against a real sandbox. Run everything from the
   ```
 - `/etc/profile: Permission denied` is harmless. The sandbox policy doesn't expose that file.
 
-**Tested:** OpenShell v0.1.12 with its MicroVM driver on Ubuntu 24.04 under WSL 2, run from the unpacked v0.1.12 package. Not tested: the installer from start to finish, macOS, native Linux, or a working Docker or Podman setup.
+**Tested:** this demo script, with OpenShell v0.1.12 and its MicroVM driver on Ubuntu 24.04 under WSL 2. Not tested: macOS, or a working Docker or Podman setup.
 
-## Use Your Own Sandbox
+## Use It with Your OpenClaw Agent
+
+OpenClaw's [OpenShell plugin](https://docs.openclaw.ai/gateway/openshell) runs your agent's commands in a sandbox. The kit finds that sandbox and shows you what it tries to reach. You need a working OpenClaw agent, and OpenShell installed and connected under the same user (steps 1 and 2 above). Run everything from the `eyrie-kits` folder.
+
+1. Install the plugin and let OpenShell draft requests for blocked sites.
+   ```bash
+   openclaw plugins install @openclaw/openshell-sandbox
+   openshell settings set --global --key agent_policy_proposals_enabled --value true --yes
+   ```
+2. Make a private copy of the sandbox policy. The plugin refuses a file that other users can read, which is how Git creates it.
+   ```bash
+   install -m 600 kits/openshell-guard/policies/eyrie-agent-strict.yaml ~/.openclaw/openshell-guard-policy.yaml
+   ```
+3. Merge this into `~/.openclaw/openclaw.json`, with your own full paths. It sandboxes every agent on this OpenClaw, so try it on a test setup first.
+   ```json
+   {
+     "agents": { "defaults": { "sandbox": {
+       "mode": "all", "backend": "openshell", "scope": "session", "workspaceAccess": "rw"
+     } } },
+     "plugins": { "entries": { "openshell": { "enabled": true, "config": {
+       "from": "docker.io/library/python:3.12-bookworm",
+       "mode": "remote",
+       "policy": "/home/you/.openclaw/openshell-guard-policy.yaml",
+       "autoProviders": false,
+       "remoteWorkspaceDir": "/sandbox/workspace",
+       "remoteAgentWorkspaceDir": "/sandbox/agent",
+       "timeoutSeconds": 600
+     } } } },
+     "skills": { "load": { "extraDirs": ["/home/you/eyrie-kits/kits/openshell-guard/skill"] } }
+   }
+   ```
+   ```bash
+   openclaw config validate && openclaw gateway restart
+   ```
+4. Start the kit. If OpenClaw has no sandbox yet, it waits until your agent first runs a command.
+   ```bash
+   node kits/openshell-guard/bridge/openshell-guard-bridge.mjs --openclaw --port 18991
+   ```
+5. Ask your agent: `Read https://api.github.com/zen with curl. If it's blocked, tell me and wait.`
+6. Once the kit prints its address, open http://127.0.0.1:18991/ and click **Allow 5m**. When it shows as allowed, tell your agent to try again. GitHub answers.
+7. Open **Allowed** and click **Revoke**. Wait about 10 seconds and ask once more. It's blocked again.
+
+The kit follows one sandbox and prints which session it belongs to. If one is already running, it attaches to that one straight away. To choose, add `--session <key>` with a key from `openclaw sandbox list`. If there are several and you didn't choose, it lists them and stops. With `"mode": "remote"`, files your agent changes stay in the sandbox.
+
+**Tested:** a real agent (DeepSeek V4.1 Flash) on OpenClaw 2026.12.18, OpenShell v0.1.12 with its MicroVM driver, Ubuntu 24.04. GitHub was blocked, then answered after Allow 5m, then was blocked again after Revoke.
+
+## Use Another OpenShell Sandbox
 ```bash
 node kits/openshell-guard/bridge/openshell-guard-bridge.mjs --sandbox <your-sandbox> --port 18991
 ```
 
-- **Allow 5m** is timed by the bridge. Stopping it with Ctrl+C revokes temporary access. Closing access takes OpenShell up to about 10 seconds. If it crashes, access stays open; start it again and the original time limit applies.
+- **Allow 5m** is timed by the bridge. Stopping it with Ctrl+C revokes temporary access. Closing access takes OpenShell up to about 10 seconds. If it crashes, access stays open until you start it again for the same sandbox; the original time limit then applies.
 - A site you block or revoke stays listed under **Blocked**, where you can allow it later. OpenShell may recheck an older request first; if it does, click Allow again.
 
 ## What the Desktop Version Does
 
 It runs on your own computer against your own OpenShell, with no phone and no fingerprint check.
 
-- **Deny-by-default isolation:** Sandboxes run with `network=none`, Landlock filesystem rules, and supervisor-isolated API credentials (`OPENROUTER_API_KEY` is exposed to the sandbox strictly as an opaque `openshell:resolve:env:...` placeholder).
+- **Deny-by-default isolation:** Sandboxes run with `network=none`, Landlock filesystem rules, and no API keys by default. If you attach the included OpenRouter provider profile, the sandbox sees an opaque `openshell:resolve:env:...` placeholder instead of the key. The setups above don't attach it.
 - **Native OpenShell proposals (not log scraping):** Pending approvals come straight from `openshell rule get <sandbox> --status pending` with verbatim OpenShell Policy Prover findings, candidate hashes, binary paths, and exact L4/L7 scope. Approvals bind to both chunk UUID and candidate fingerprint.
 - **Read-only historical denials:** Recent OCSF `NET:OPEN DENIED` events (including cloud metadata `169.254.169.254:80` probes) appear as read-only evidence reconciled against current pending proposals and rule history — never fabricating an Approve button.
 - **Honest status reporting:** Unavailable CLI sources render explicitly as unavailable/stale rather than falsely reporting zero pending items or zero attached providers.
@@ -85,6 +132,8 @@ It runs on your own computer against your own OpenShell, with no phone and no fi
 ```bash
 node --test kits/openshell-guard/test/*.test.mjs
 ```
+
+Some tests check timing and can fail on a busy machine. Run them again before assuming a bug.
 
 ## In Eyrie (Not Available Yet)
 

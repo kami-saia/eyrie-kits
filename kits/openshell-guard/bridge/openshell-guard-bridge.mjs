@@ -714,6 +714,9 @@ function parseCliArgs(argv) {
     openshellBin: process.env.OPENSHELL_BIN || "openshell",
     pollMs: 2500,
     demo: false,
+    openclaw: false,
+    openclawBin: process.env.OPENCLAW_BIN || "openclaw",
+    session: "",
     tokenFile: process.env.OPENSHELL_GUARD_TOKEN_FILE || "",
     leasesFile: process.env.OPENSHELL_GUARD_LEASES_FILE || ""
   };
@@ -722,7 +725,19 @@ function parseCliArgs(argv) {
     if (a === "--demo") opts.demo = true;
     else if (a === "--gateway-insecure") opts.gatewayInsecure = true;
     else if (a === "--port") opts.port = Number(argv[++i]);
-    else if (a === "--sandbox") opts.sandbox = argv[++i];
+    else if (a === "--sandbox") {
+      opts.sandbox = argv[++i];
+      opts.sandboxFlag = true;
+    }
+    else if (a === "--openclaw") opts.openclaw = true;
+    else if (a === "--openclaw-bin") opts.openclawBin = argv[++i];
+    else if (a === "--session") {
+      opts.session = argv[++i] || "";
+      if (!opts.session || opts.session.startsWith("--")) {
+        console.error("--session needs a session key. See: openclaw sandbox list");
+        process.exit(2);
+      }
+    }
     else if (a === "--gateway") opts.gateway = argv[++i];
     else if (a === "--gateway-endpoint") opts.gatewayEndpoint = argv[++i];
     else if (a === "--workspace") opts.workspace = argv[++i];
@@ -732,6 +747,60 @@ function parseCliArgs(argv) {
     else if (a === "--leases-file") opts.leasesFile = argv[++i];
   }
   return opts;
+}
+
+// Picks the sandbox OpenClaw's OpenShell plugin made, from `openclaw sandbox list --json`.
+// Returns null while there is none yet. Never guesses between several.
+export function pickOpenClawSandbox(stdout, session = "") {
+  let list;
+  try {
+    list = JSON.parse(stdout).containers;
+  } catch {}
+  if (!Array.isArray(list)) throw new Error("could not read the sandbox list from OpenClaw");
+  const found = list.filter(
+    (c) =>
+      c &&
+      c.backendId === "openshell" &&
+      c.running === true &&
+      !String(c.runtimeState || "").startsWith("removing") &&
+      SAFE_NAME_RE.test(String(c.containerName || "")) &&
+      (!session || c.sessionKey === session)
+  );
+  if (found.length > 1) {
+    throw new Error(
+      "OpenClaw has several OpenShell sandboxes. Choose one with --session <key>:\n" +
+        found.map((c) => "  " + c.sessionKey + "  (" + c.containerName + ")").join("\n")
+    );
+  }
+  return found.length ? { sandbox: found[0].containerName, session: String(found[0].sessionKey || "") } : null;
+}
+
+async function waitForOpenClawSandbox(opts) {
+  let told = false;
+  let failingSince = 0;
+  for (;;) {
+    let stdout;
+    try {
+      ({ stdout } = await execFileAsync(opts.openclawBin, ["sandbox", "list", "--json"], {
+        timeout: 60000,
+        maxBuffer: 2 * 1024 * 1024
+      }));
+      failingSince = 0;
+    } catch (err) {
+      // OpenClaw refuses commands for a moment while it starts, so give it a minute.
+      failingSince ||= Date.now();
+      if (err.code !== "ENOENT" && Date.now() - failingSince < 60000) {
+        await new Promise((r) => setTimeout(r, 3000));
+        continue;
+      }
+      throw new Error("could not run `openclaw sandbox list`: " + (String(err.stderr || "").trim() || err.message));
+    }
+    const hit = pickOpenClawSandbox(stdout, opts.session);
+    if (hit) return hit;
+    if (!told) console.log("Waiting for OpenClaw's OpenShell sandbox. It appears when your agent first runs a command.");
+    told = true;
+    await new Promise((r) => setTimeout(r, 3000));
+  }
 }
 
 // Temporary approvals are timed by this process, so their deadlines must outlive it.
@@ -1174,9 +1243,20 @@ export function startBridgeServer(opts) {
 
 if (import.meta.url === "file://" + process.argv[1]) {
   const opts = parseCliArgs(process.argv.slice(2));
-  if (!opts.demo && !opts.sandbox) {
-    console.error("Usage: openshell-guard-bridge.mjs --sandbox <name> [--port 18991] [--gateway <name>] [--demo]");
+  const modes = [opts.demo, opts.openclaw, Boolean(opts.sandboxFlag)].filter(Boolean).length;
+  if (modes > 1 && !(opts.demo && opts.sandboxFlag && !opts.openclaw) || (!opts.demo && !opts.openclaw && !opts.sandbox)) {
+    console.error("Usage: openshell-guard-bridge.mjs --openclaw [--session <key>] | --sandbox <name> | --demo  [--port 18991] [--gateway <name>]");
     process.exit(2);
+  }
+  if (opts.openclaw) {
+    try {
+      const hit = await waitForOpenClawSandbox(opts);
+      opts.sandbox = hit.sandbox;
+      console.log("Attached to OpenClaw session " + hit.session);
+    } catch (err) {
+      console.error("OpenShell Guard: " + err.message);
+      process.exit(1);
+    }
   }
   if (!opts.demo && !opts.leasesFile) {
     opts.leasesFile = defaultLeasesFile(opts);

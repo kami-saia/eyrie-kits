@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -14,6 +14,7 @@ import {
   parseRecentDenials,
   parseRuleChunks,
   parseRuleHistory,
+  pickOpenClawSandbox,
   startBridgeServer
 } from "../bridge/openshell-guard-bridge.mjs";
 
@@ -447,6 +448,71 @@ test("shutdown keeps the deadline of an approval it could not revoke", async () 
     assert.equal(cli().active, true);
     assert.ok(srv.savedLeases().allow_api_github_com_443 > Date.now());
   }, { failRevoke: true });
+});
+
+test("--openclaw picks only the live sandbox made by OpenClaw's OpenShell plugin", () => {
+  const row = (o) => ({ containerName: "oc-aaaaaaaaaaaaaaaa", backendId: "openshell", sessionKey: "agent:main:main", running: true, ...o });
+  const pick = (rows, session) => pickOpenClawSandbox(JSON.stringify({ containers: rows, browsers: [] }), session);
+  assert.deepEqual(pick([row()]), { sandbox: "oc-aaaaaaaaaaaaaaaa", session: "agent:main:main" });
+  assert.equal(pick([]), null);
+  assert.equal(pick([row({ backendId: "docker" }), row({ running: false }), row({ running: null }), row({ runtimeState: "removing" }), row({ containerName: "--bad" })]), null);
+  const two = [row(), row({ containerName: "oc-bbbbbbbbbbbbbbbb", sessionKey: "agent:main:other" })];
+  assert.throws(() => pick(two), /--session/);
+  assert.equal(pick(two, "agent:main:other").sandbox, "oc-bbbbbbbbbbbbbbbb");
+  assert.equal(pick(two, "agent:main:none"), null);
+  assert.throws(() => pickOpenClawSandbox("not json"), /could not read/);
+  assert.throws(() => pickOpenClawSandbox("{}"), /could not read/);
+});
+
+test("--openclaw attaches to the one live sandbox, or the one named by --session", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-attach-"));
+  const bridge = fileURLToPath(new URL("../bridge/openshell-guard-bridge.mjs", import.meta.url));
+  const row = (n, s) => '{"containerName":"' + n + '","backendId":"openshell","sessionKey":"' + s + '","running":true}';
+  const attach = (rows, ...extra) => new Promise((resolve, reject) => {
+    const bin = join(dir, "openclaw");
+    writeFileSync(bin, "#!/bin/sh\necho '{\"containers\":[" + rows.join(",") + "]}'\n", { mode: 0o755 });
+    const child = spawn(process.execPath, [bridge, "--openclaw", "--openclaw-bin", bin, "--openshell-bin", "/bin/false", "--port", "0", ...extra], { env: { ...process.env, XDG_STATE_HOME: dir } });
+    let out = "";
+    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error("did not attach: " + out)); }, 20000);
+    child.stdout.on("data", (d) => {
+      out += d;
+      if (/Attached to OpenClaw session .*\n/.test(out)) { clearTimeout(timer); child.once("exit", () => resolve(out)); child.kill("SIGKILL"); }
+    });
+  });
+  try {
+    assert.match(await attach([row("oc-a", "s1")]), /Attached to OpenClaw session s1/);
+    assert.match(await attach([row("oc-a", "s1"), row("oc-b", "s2")], "--session", "s2"), /Attached to OpenClaw session s2/);
+    for (const bad of [["--session"], ["--session", "--port"]]) {
+      assert.equal(spawnSync(process.execPath, [bridge, "--openclaw", ...bad], { timeout: 20000 }).status, 2);
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("--openclaw waits while OpenClaw has no sandbox, and stops when it has several", () => {
+  const dir = mkdtempSync(join(tmpdir(), "guard-openclaw-"));
+  try {
+    const bin = join(dir, "openclaw");
+    // First call: OpenClaw is still starting. Second: nothing yet. Third: two sandboxes, so the bridge must stop and ask.
+    writeFileSync(bin, [
+      "#!/bin/sh",
+      '[ "$*" = "sandbox list --json" ] || exit 9',
+      'if [ ! -e "' + dir + '/m" ]; then touch "' + dir + '/m"; echo busy >&2; exit 1; fi',
+      'if [ ! -e "' + dir + '/n" ]; then touch "' + dir + '/n"; echo \'{"containers":[]}\'; exit 0; fi',
+      'echo \'{"containers":[{"containerName":"oc-a","backendId":"openshell","sessionKey":"s1","running":true},{"containerName":"oc-b","backendId":"openshell","sessionKey":"s2","running":true}]}\''
+    ].join("\n"), { mode: 0o755 });
+    const bridge = fileURLToPath(new URL("../bridge/openshell-guard-bridge.mjs", import.meta.url));
+    const run = (...a) => spawnSync(process.execPath, [bridge, ...a], { encoding: "utf8", timeout: 20000 });
+    const r = run("--openclaw", "--openclaw-bin", bin);
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /Waiting for OpenClaw/);
+    assert.match(r.stderr, /--session <key>/);
+    assert.equal(run("--openclaw", "--sandbox", "x").status, 2);
+    assert.equal(run("--openclaw", "--openclaw-bin", join(dir, "missing")).status, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test("default leases file is scoped per gateway and sandbox", () => {
