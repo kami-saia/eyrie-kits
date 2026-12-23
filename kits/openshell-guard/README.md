@@ -2,7 +2,7 @@
 
 Decide which sites your AI agent can reach. NVIDIA OpenShell blocks new sites, and you allow or block each one yourself.
 
-The Eyrie app is in development and not publicly available yet. The desktop demo works without it.
+The Eyrie app is in development and not publicly available yet. The desktop demo works without it. To hear when Eyrie is ready, [join the wishlist](https://geteyrie.app/#wishlist).
 
 ## Desktop Demo
 
